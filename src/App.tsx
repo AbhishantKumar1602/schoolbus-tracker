@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { AuthScreen } from './components/AuthScreen';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
 import { MobileShell, type AdminTab } from './components/MobileShell';
 import { TransportProvider, useTransport } from './services/realtimeStore';
@@ -107,10 +108,12 @@ const PortalAppContent: React.FC = () => {
 
 export function App() {
   return (
-    <TransportProvider>
-      <PortalAppContent />
-      <InstallAppPrompt />
-    </TransportProvider>
+    <ErrorBoundary>
+      <TransportProvider>
+        <PortalAppContent />
+        <InstallAppPrompt />
+      </TransportProvider>
+    </ErrorBoundary>
   );
 }
 
