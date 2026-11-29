@@ -298,10 +298,16 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       }
       const orgRef = db.collection('organizations').doc(slug);
       const snap = await orgRef.get();
-      if (!snap.exists) {
+      if (!snap.exists && subAction === 'delete') {
         return res.status(404).json({ error: `School "/${slug}" not found.` });
       }
-      const orgData = snap.data() as { adminUid?: string; name?: string; id?: string };
+      const orgData = snap.exists
+        ? (snap.data() as { adminUid?: string; name?: string; id?: string; adminEmail?: string })
+        : {
+            id: `org-${slug}`,
+            name: String(body.orgName || slug).trim(),
+            adminEmail: String(body.adminEmail || `admin@${slug}.com`).trim().toLowerCase(),
+          };
 
       if (subAction === 'delete') {
         if (orgData.adminUid) {
@@ -336,7 +342,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         }
       }
       const batch = db.batch();
-      batch.update(orgRef, { status: nextStatus });
+      if (snap.exists) {
+        batch.update(orgRef, { status: nextStatus });
+      } else {
+        batch.set(orgRef, {
+          id: orgData.id || `org-${slug}`,
+          slug,
+          name: orgData.name || slug,
+          adminEmail: orgData.adminEmail || `admin@${slug}.com`,
+          status: nextStatus,
+          createdAt: Date.now(),
+        });
+      }
       batch.set(
         db.collection('orgPublic').doc(slug),
         { id: orgData.id || `org-${slug}`, slug, name: orgData.name || slug, status: nextStatus },

@@ -21,6 +21,7 @@ import { callAdminApi } from '../services/adminApi';
 import { useTransport } from '../services/realtimeStore';
 import type { Student } from '../types/models';
 import { neutralizeCsvCell, parseCsv } from '../utils/csv';
+import { useEscapeKey } from '../utils/useEscapeKey';
 
 const MAX_CSV_BYTES = 1024 * 1024; // 1 MB
 const MAX_CSV_ROWS = 500;
@@ -48,6 +49,7 @@ export const StudentsPage: React.FC = () => {
   const [error, setError] = useState('');
   const [banner, setBanner] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  useEscapeKey(Boolean(editing), () => setEditing(null));
 
   const pendingRequests = pickupRequests.filter((r) => r.status === 'pending');
 
@@ -591,8 +593,12 @@ export const StudentsPage: React.FC = () => {
       </div>
 
       {editing && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={() => setEditing(null)}
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleSave}
             className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[90dvh] overflow-y-auto"
           >

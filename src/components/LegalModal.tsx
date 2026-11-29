@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { FileText, ShieldCheck, X } from 'lucide-react';
+import { useEscapeKey } from '../utils/useEscapeKey';
 
 export type LegalDocTab = 'privacy' | 'terms' | 'grievance';
 
@@ -24,10 +25,17 @@ export const LegalModal: React.FC<LegalModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<LegalDocTab>(initialTab);
+  useEscapeKey(true, onClose);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-xl flex flex-col max-h-[88dvh]">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-xl flex flex-col max-h-[88dvh]"
+      >
         <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
             <div className="h-9 w-9 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center">

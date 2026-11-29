@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bus as BusIcon, Plus, Trash2, Edit2, Layers } from 'lucide-react';
 import { useTransport } from '../services/realtimeStore';
 import type { Bus, TransportLevel } from '../types/models';
+import { useEscapeKey } from '../utils/useEscapeKey';
 
 export const BusesPage: React.FC = () => {
   const { buses, drivers, routes, students, levels, saveBus, deleteBus, saveLevel, deleteLevel } =
@@ -12,6 +13,7 @@ export const BusesPage: React.FC = () => {
   const [showLevels, setShowLevels] = useState(false);
   const [newLevelName, setNewLevelName] = useState('');
   const [newLevelDesc, setNewLevelDesc] = useState('');
+  useEscapeKey(Boolean(editingBus), () => setEditingBus(null));
 
   const openNewBus = () => {
     setBusError('');
@@ -227,8 +229,12 @@ export const BusesPage: React.FC = () => {
 
       {/* Add/Edit Modal */}
       {editingBus && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={() => setEditingBus(null)}
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveBus}
             className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[90dvh] overflow-y-auto"
           >

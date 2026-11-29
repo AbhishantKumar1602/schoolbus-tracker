@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useTransport } from '../services/realtimeStore';
 import type { Driver } from '../types/models';
+import { useEscapeKey } from '../utils/useEscapeKey';
 
 export const DriversPage: React.FC = () => {
   const { drivers, buses, activeOrg, saveDriver, deleteDriver } = useTransport();
@@ -20,6 +21,7 @@ export const DriversPage: React.FC = () => {
   const [portalPassword, setPortalPassword] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [driverError, setDriverError] = useState('');
+  useEscapeKey(Boolean(editing), () => setEditing(null));
 
   const openNew = () => {
     setPortalPassword('');
@@ -258,8 +260,12 @@ export const DriversPage: React.FC = () => {
       </div>
 
       {editing && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={() => setEditing(null)}
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleSave}
             className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[90dvh] overflow-y-auto shadow-xl"
           >

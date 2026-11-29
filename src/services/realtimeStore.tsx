@@ -1002,18 +1002,33 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const toggleOrganizationStatus = async (slug: string) => {
     const clean = sanitizeSlug(slug);
     const current = organizations.find((o) => o.slug === clean);
+    if (!current) throw new Error(`School "/${clean}" not found.`);
+    const nextStatus: 'active' | 'suspended' =
+      current.status === 'suspended' ? 'active' : 'suspended';
+
     if (isFirebaseConfigured) {
-      if (!auth?.currentUser || !current) throw new Error('Super Admin authentication required.');
-      await callAdminApi('manageSchoolStatus', {
-        slug: clean,
-        subAction: current.status === 'suspended' ? 'activate' : 'suspend',
-      });
+      if (!auth?.currentUser) throw new Error('Super Admin authentication required.');
+      // Optimistically update UI immediately, revert if API call fails
+      setOrganizations((prev) =>
+        prev.map((o) => (o.slug === clean ? { ...o, status: nextStatus } : o))
+      );
+      try {
+        await callAdminApi('manageSchoolStatus', {
+          slug: clean,
+          subAction: nextStatus === 'active' ? 'activate' : 'suspend',
+          orgName: current.name,
+          adminEmail: current.adminEmail,
+        });
+      } catch (err) {
+        setOrganizations((prev) =>
+          prev.map((o) => (o.slug === clean ? { ...o, status: current.status } : o))
+        );
+        throw err;
+      }
       return;
     }
     const nextOrgs = organizations.map((o) =>
-      o.slug === clean
-        ? { ...o, status: (o.status === 'suspended' ? 'active' : 'suspended') as 'active' | 'suspended' }
-        : o
+      o.slug === clean ? { ...o, status: nextStatus } : o
     );
     localStorage.setItem(ORGS_STORAGE_KEY, JSON.stringify(nextOrgs));
     setOrganizations(nextOrgs);

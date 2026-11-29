@@ -33,6 +33,7 @@ import { useTransport } from '../services/realtimeStore';
 import type { AttendanceStatus, Driver, Student, TripType } from '../types/models';
 import { formatDistance, getDistanceKm } from '../utils/geo';
 import { usePortalLang, type PortalLang } from '../utils/i18n';
+import { useEscapeKey } from '../utils/useEscapeKey';
 import {
   fetchMultiStopRoadRoute,
   fetchRoadRoute,
@@ -189,6 +190,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   const [incidentNote, setIncidentNote] = useState('');
   const [incidentBanner, setIncidentBanner] = useState<string | null>(null);
   const [undoAction, setUndoAction] = useState<UndoAction | null>(null);
+  useEscapeKey(incidentModalOpen, () => setIncidentModalOpen(false));
+  useEscapeKey(safetyModalOpen, () => setSafetyModalOpen(false));
+  useEscapeKey(trackingConsentOpen, () => setTrackingConsentOpen(false));
 
   // Route optimization & manual stop-order state
   const [osrmOrderedIds, setOsrmOrderedIds] = useState<string[] | null>(null);

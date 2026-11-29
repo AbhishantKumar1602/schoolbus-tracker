@@ -5,6 +5,7 @@ import {
   Copy,
   ExternalLink,
   KeyRound,
+  Loader2,
   LogOut,
   Plus,
   Power,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useTransport } from '../services/realtimeStore';
 import type { Organization } from '../types/models';
+import { useEscapeKey } from '../utils/useEscapeKey';
 
 export const SuperAdminPage: React.FC = () => {
   const {
@@ -34,18 +36,29 @@ export const SuperAdminPage: React.FC = () => {
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [error, setError] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [submittingCreate, setSubmittingCreate] = useState(false);
+  const [togglingSlug, setTogglingSlug] = useState<string | null>(null);
+  const [deletingSlug, setDeletingSlug] = useState(false);
+  const [submittingReset, setSubmittingReset] = useState(false);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<Organization | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
   const [oneTimeNotice, setOneTimeNotice] = useState<string | null>(null);
 
+  useEscapeKey(showAddModal && !submittingCreate, () => setShowAddModal(false));
+  useEscapeKey(Boolean(confirmDeleteSlug) && !deletingSlug, () => setConfirmDeleteSlug(null));
+  useEscapeKey(Boolean(resetTarget) && !submittingReset, () => setResetTarget(null));
+
   const activeCount = organizations.filter((o) => o.status === 'active').length;
   const suspendedCount = organizations.length - activeCount;
 
   const handleCreateSchool = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingCreate) return;
     setError('');
+    setSubmittingCreate(true);
     try {
       const slug = (orgSlug || orgName)
         .trim()
@@ -73,18 +86,45 @@ export const SuperAdminPage: React.FC = () => {
       setShowAddModal(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add school.');
+    } finally {
+      setSubmittingCreate(false);
+    }
+  };
+
+  const handleToggleStatus = async (org: Organization) => {
+    if (togglingSlug) return;
+    setActionError(null);
+    setTogglingSlug(org.slug);
+    try {
+      await toggleOrganizationStatus(org.slug);
+      const nextLabel = org.status === 'active' ? 'suspended' : 'activated';
+      setOneTimeNotice(`School /${org.slug} (${org.name}) ${nextLabel} successfully.`);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : `Could not update status for /${org.slug}.`
+      );
+    } finally {
+      setTogglingSlug(null);
     }
   };
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTarget || resetPasswordVal.trim().length < 8) return;
-    await resetSchoolAdminPassword(resetTarget.slug, resetPasswordVal.trim());
-    setOneTimeNotice(
-      `Password reset for ${resetTarget.adminEmail} (/${resetTarget.slug}). Existing sessions have been revoked.`
-    );
-    setResetTarget(null);
-    setResetPasswordVal('');
+    if (!resetTarget || resetPasswordVal.trim().length < 8 || submittingReset) return;
+    setActionError(null);
+    setSubmittingReset(true);
+    try {
+      await resetSchoolAdminPassword(resetTarget.slug, resetPasswordVal.trim());
+      setOneTimeNotice(
+        `Password reset for ${resetTarget.adminEmail} (/${resetTarget.slug}). Existing sessions have been revoked.`
+      );
+      setResetTarget(null);
+      setResetPasswordVal('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not reset password.');
+    } finally {
+      setSubmittingReset(false);
+    }
   };
 
   const copySchoolInvite = (org: Organization) => {
@@ -126,6 +166,19 @@ export const SuperAdminPage: React.FC = () => {
       </header>
 
       <main className="max-w-5xl mx-auto p-4 pb-12 space-y-5">
+        {actionError && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 text-xs text-rose-800 flex items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-rose-700 font-bold hover:underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {oneTimeNotice && (
           <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 text-xs text-emerald-900 flex items-center justify-between gap-2">
             <span>{oneTimeNotice}</span>
@@ -192,6 +245,7 @@ export const SuperAdminPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {organizations.map((org) => {
             const isActive = org.status === 'active';
+            const isToggling = togglingSlug === org.slug;
             return (
               <div
                 key={org.id}
@@ -232,11 +286,20 @@ export const SuperAdminPage: React.FC = () => {
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => toggleOrganizationStatus(org.slug)}
+                      disabled={Boolean(togglingSlug)}
+                      onClick={() => handleToggleStatus(org)}
                       title={isActive ? 'Suspend school portal' : 'Activate school portal'}
-                      className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                      className={`p-2 rounded-lg transition disabled:opacity-50 ${
+                        isActive
+                          ? 'text-emerald-600 hover:bg-amber-50 hover:text-amber-700'
+                          : 'text-amber-600 hover:bg-emerald-50 hover:text-emerald-700'
+                      }`}
                     >
-                      <Power className="h-4 w-4" />
+                      {isToggling ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Power className="h-4 w-4" />
+                      )}
                     </button>
                     <button
                       type="button"
@@ -307,8 +370,12 @@ export const SuperAdminPage: React.FC = () => {
 
       {/* Add New School Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={() => !submittingCreate && setShowAddModal(false)}
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateSchool}
             className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5 shadow-xl border border-slate-200 max-h-[92dvh] overflow-y-auto"
           >
@@ -432,16 +499,19 @@ export const SuperAdminPage: React.FC = () => {
             <div className="flex gap-2 pt-1">
               <button
                 type="button"
+                disabled={submittingCreate}
                 onClick={() => setShowAddModal(false)}
-                className="flex-1 py-3 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
+                className="flex-1 py-3 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="flex-1 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold"
+                disabled={submittingCreate}
+                className="flex-1 inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-70 text-white text-sm font-bold"
               >
-                Create School Portal
+                {submittingCreate && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submittingCreate ? 'Creating...' : 'Create School Portal'}
               </button>
             </div>
           </form>
@@ -450,8 +520,14 @@ export const SuperAdminPage: React.FC = () => {
 
       {/* Confirm Delete School Modal */}
       {confirmDeleteSlug && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-3xl p-5 space-y-4 shadow-xl border border-slate-200">
+        <div
+          onClick={() => !deletingSlug && setConfirmDeleteSlug(null)}
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-sm rounded-3xl p-5 space-y-4 shadow-xl border border-slate-200"
+          >
             <h3 className="text-base font-extrabold text-slate-900">Delete School Portal?</h3>
             <p className="text-xs text-slate-600">
               This will permanently remove{' '}
@@ -461,20 +537,34 @@ export const SuperAdminPage: React.FC = () => {
             <div className="flex gap-2">
               <button
                 type="button"
+                disabled={deletingSlug}
                 onClick={() => setConfirmDeleteSlug(null)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={deletingSlug}
                 onClick={async () => {
-                  await deleteOrganization(confirmDeleteSlug);
-                  setConfirmDeleteSlug(null);
+                  setActionError(null);
+                  setDeletingSlug(true);
+                  try {
+                    await deleteOrganization(confirmDeleteSlug);
+                    setConfirmDeleteSlug(null);
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error ? err.message : 'Could not delete school.'
+                    );
+                    setConfirmDeleteSlug(null);
+                  } finally {
+                    setDeletingSlug(false);
+                  }
                 }}
-                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-70 text-white text-xs font-bold"
               >
-                Delete Permanently
+                {deletingSlug && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {deletingSlug ? 'Deleting...' : 'Delete Permanently'}
               </button>
             </div>
           </div>
@@ -483,8 +573,12 @@ export const SuperAdminPage: React.FC = () => {
 
       {/* Reset School Admin Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div
+          onClick={() => !submittingReset && setResetTarget(null)}
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleResetPassword}
             className="bg-white w-full max-w-sm rounded-3xl p-5 space-y-4 shadow-xl border border-slate-200"
           >
@@ -511,16 +605,19 @@ export const SuperAdminPage: React.FC = () => {
             <div className="flex gap-2">
               <button
                 type="button"
+                disabled={submittingReset}
                 onClick={() => setResetTarget(null)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                disabled={submittingReset}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-70 text-white text-xs font-bold"
               >
-                Save Password
+                {submittingReset && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {submittingReset ? 'Saving...' : 'Save Password'}
               </button>
             </div>
           </form>
