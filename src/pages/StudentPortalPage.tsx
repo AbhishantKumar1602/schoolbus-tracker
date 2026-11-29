@@ -28,6 +28,7 @@ import type { Student } from '../types/models';
 import { formatDistance, getDistanceKm, getIstDateIso } from '../utils/geo';
 import { getGpsSignalStatus } from '../utils/gpsStatus';
 import { usePortalLang } from '../utils/i18n';
+import { isValidPhone, sanitizePhoneInput } from '../utils/validation';
 import {
   fetchMultiStopRouteSummary,
   formatEtaMinutes,
@@ -112,6 +113,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   const [reqAddress, setReqAddress] = useState('');
   const [reqReason, setReqReason] = useState('');
   const [reqPin, setReqPin] = useState<{ lat: number; lng: number } | null>(null);
+  const [reqError, setReqError] = useState('');
   const [reqSubmittedBanner, setReqSubmittedBanner] = useState(false);
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
 
@@ -346,7 +348,20 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
   const handleSubmitUpdateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    setReqError('');
     if (!student || !hasAnyUpdateField) return;
+    const cleanReqParentPhone = reqParentPhone ? sanitizePhoneInput(reqParentPhone).trim() : '';
+    if (cleanReqParentPhone && !isValidPhone(cleanReqParentPhone)) {
+      setReqError('Parent Phone must contain 10–15 digits (no letters).');
+      return;
+    }
+    const cleanReqEmergencyPhone = reqEmergencyPhone
+      ? sanitizePhoneInput(reqEmergencyPhone).trim()
+      : '';
+    if (cleanReqEmergencyPhone && !isValidPhone(cleanReqEmergencyPhone)) {
+      setReqError('Emergency Phone must contain 10–15 digits (no letters).');
+      return;
+    }
     await submitPickupChangeRequest({
       studentId: student.id,
       studentName: student.name,
@@ -354,8 +369,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
       reason: reqReason.trim() || 'Student profile / pickup update requested',
       ...(reqStudentName.trim() ? { newStudentName: reqStudentName.trim() } : {}),
       ...(reqParentName.trim() ? { newParentName: reqParentName.trim() } : {}),
-      ...(reqParentPhone.trim() ? { newParentPhone: reqParentPhone.trim() } : {}),
-      ...(reqEmergencyPhone.trim() ? { newEmergencyPhone: reqEmergencyPhone.trim() } : {}),
+      ...(cleanReqParentPhone ? { newParentPhone: cleanReqParentPhone } : {}),
+      ...(cleanReqEmergencyPhone ? { newEmergencyPhone: cleanReqEmergencyPhone } : {}),
       ...(reqAddress.trim() ? { newAddress: reqAddress.trim() } : {}),
       ...(reqPin ? { newLat: reqPin.lat, newLng: reqPin.lng } : {}),
     });
@@ -1056,8 +1071,9 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   </label>
                   <input
                     type="tel"
+                    inputMode="tel"
                     value={reqParentPhone}
-                    onChange={(e) => setReqParentPhone(e.target.value)}
+                    onChange={(e) => setReqParentPhone(sanitizePhoneInput(e.target.value))}
                     placeholder="+91 ..."
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
                   />
@@ -1068,8 +1084,9 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   </label>
                   <input
                     type="tel"
+                    inputMode="tel"
                     value={reqEmergencyPhone}
-                    onChange={(e) => setReqEmergencyPhone(e.target.value)}
+                    onChange={(e) => setReqEmergencyPhone(sanitizePhoneInput(e.target.value))}
                     placeholder="+91 ..."
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
                   />
@@ -1144,6 +1161,12 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
                 />
               </div>
+
+              {reqError && (
+                <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                  {reqError}
+                </div>
+              )}
 
               <button
                 type="submit"

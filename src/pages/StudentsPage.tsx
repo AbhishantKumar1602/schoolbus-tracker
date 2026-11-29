@@ -22,6 +22,7 @@ import { useTransport } from '../services/realtimeStore';
 import type { Student } from '../types/models';
 import { neutralizeCsvCell, parseCsv } from '../utils/csv';
 import { useEscapeKey } from '../utils/useEscapeKey';
+import { isValidPhone, sanitizePhoneInput, sanitizeUpperCodeInput } from '../utils/validation';
 
 const MAX_CSV_BYTES = 1024 * 1024; // 1 MB
 const MAX_CSV_ROWS = 500;
@@ -117,8 +118,24 @@ export const StudentsPage: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setError('');
     if (!editing?.name || !editing.parentName || !editing.parentPhone) return;
 
+    const cleanParentPhone = sanitizePhoneInput(editing.parentPhone).trim();
+    if (!isValidPhone(cleanParentPhone)) {
+      setError('Parent Phone must contain 10–15 digits (no letters).');
+      return;
+    }
+
+    const cleanEmergencyPhone = editing.emergencyPhone
+      ? sanitizePhoneInput(editing.emergencyPhone).trim()
+      : '';
+    if (cleanEmergencyPhone && !isValidPhone(cleanEmergencyPhone)) {
+      setError('Emergency Contact must contain 10–15 digits (no letters).');
+      return;
+    }
+
+    const cleanAdmissionNo = sanitizeUpperCodeInput(editing.admissionNo || '').trim();
     const selectedRoute = routes.find((r) => r.id === editing.routeId);
     const selectedStop = selectedRoute?.stops.find((st) => st.id === editing.pickupStopId);
     const firstWord =
@@ -126,7 +143,7 @@ export const StudentsPage: React.FC = () => {
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '') || 'student';
-    const admSlug = (editing.admissionNo || editing.id || String(Date.now()))
+    const admSlug = (cleanAdmissionNo || editing.id || String(Date.now()))
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '');
@@ -135,15 +152,15 @@ export const StudentsPage: React.FC = () => {
     const res = await saveStudent(
       {
         id: editing.id || `stu-${Date.now()}`,
-        admissionNo: editing.admissionNo?.trim() || `${activeOrg.slug.toUpperCase()}-${Date.now()}`,
+        admissionNo: cleanAdmissionNo || `${activeOrg.slug.toUpperCase()}-${Date.now()}`,
         name: editing.name.trim(),
         className: editing.className?.trim() || '',
         section: editing.section?.trim() || '',
         homeAddress: editing.homeAddress?.trim() || '',
         pickupLocked: editing.pickupLocked ?? true,
         parentName: editing.parentName.trim(),
-        parentPhone: editing.parentPhone.trim(),
-        emergencyPhone: editing.emergencyPhone?.trim() || undefined,
+        parentPhone: cleanParentPhone,
+        emergencyPhone: cleanEmergencyPhone || undefined,
         loginId: editing.loginId?.trim() || fallbackLogin,
         busId: editing.busId || undefined,
         routeId: editing.routeId || undefined,
@@ -686,8 +703,13 @@ export const StudentsPage: React.FC = () => {
                   type="text"
                   required
                   value={editing.admissionNo || ''}
-                  onChange={(e) => setEditing({ ...editing, admissionNo: e.target.value })}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      admissionNo: sanitizeUpperCodeInput(e.target.value),
+                    })
+                  }
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono uppercase"
                 />
               </div>
               <div>
@@ -750,9 +772,13 @@ export const StudentsPage: React.FC = () => {
                 <label className="block text-xs font-medium text-slate-600 mb-1">Parent Phone</label>
                 <input
                   type="tel"
+                  inputMode="tel"
                   required
                   value={editing.parentPhone || ''}
-                  onChange={(e) => setEditing({ ...editing, parentPhone: e.target.value })}
+                  onChange={(e) =>
+                    setEditing({ ...editing, parentPhone: sanitizePhoneInput(e.target.value) })
+                  }
+                  placeholder="+91 98100 11223"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
                 />
               </div>
@@ -762,8 +788,11 @@ export const StudentsPage: React.FC = () => {
               <label className="block text-xs font-medium text-slate-600 mb-1">Emergency Contact</label>
               <input
                 type="tel"
+                inputMode="tel"
                 value={editing.emergencyPhone || ''}
-                onChange={(e) => setEditing({ ...editing, emergencyPhone: e.target.value })}
+                onChange={(e) =>
+                  setEditing({ ...editing, emergencyPhone: sanitizePhoneInput(e.target.value) })
+                }
                 placeholder="+91 ..."
                 className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
               />

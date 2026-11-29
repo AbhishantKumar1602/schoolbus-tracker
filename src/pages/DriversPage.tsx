@@ -14,6 +14,12 @@ import {
 import { useTransport } from '../services/realtimeStore';
 import type { Driver } from '../types/models';
 import { useEscapeKey } from '../utils/useEscapeKey';
+import {
+  hasLettersAndDigits,
+  isValidPhone,
+  sanitizePhoneInput,
+  sanitizeUpperCodeInput,
+} from '../utils/validation';
 
 export const DriversPage: React.FC = () => {
   const { drivers, buses, activeOrg, saveDriver, deleteDriver } = useTransport();
@@ -24,6 +30,7 @@ export const DriversPage: React.FC = () => {
   useEscapeKey(Boolean(editing), () => setEditing(null));
 
   const openNew = () => {
+    setDriverError('');
     setPortalPassword('');
     setEditing({
       id: `drv-${Date.now()}`,
@@ -43,6 +50,29 @@ export const DriversPage: React.FC = () => {
     e.preventDefault();
     setDriverError('');
     if (!editing?.name || !editing.phone) return;
+
+    const cleanPhone = sanitizePhoneInput(editing.phone).trim();
+    if (!isValidPhone(cleanPhone)) {
+      setDriverError('Phone Number must contain 10–15 digits (no letters).');
+      return;
+    }
+
+    const cleanEmergency = editing.emergencyContact
+      ? sanitizePhoneInput(editing.emergencyContact).trim()
+      : '';
+    if (cleanEmergency && !isValidPhone(cleanEmergency)) {
+      setDriverError('Emergency Contact must contain 10–15 digits (no letters).');
+      return;
+    }
+
+    const cleanLicense = editing.licenseNumber
+      ? sanitizeUpperCodeInput(editing.licenseNumber, true).trim()
+      : '';
+    if (cleanLicense && !hasLettersAndDigits(cleanLicense)) {
+      setDriverError('License No. must contain both capital letters and numbers (e.g. HR-26-2020001234).');
+      return;
+    }
+
     const firstWord =
       editing.name
         .trim()
@@ -57,11 +87,11 @@ export const DriversPage: React.FC = () => {
       {
         id: editing.id || `drv-${Date.now()}`,
         name: editing.name.trim(),
-        phone: editing.phone.trim(),
-        licenseNumber: editing.licenseNumber?.trim() || '',
+        phone: cleanPhone,
+        licenseNumber: cleanLicense,
         licenseExpiry: editing.licenseExpiry || '',
         address: editing.address?.trim() || '',
-        emergencyContact: editing.emergencyContact?.trim() || '',
+        emergencyContact: cleanEmergency,
         loginMethod: 'username_password',
         username: editing.username?.trim() || fallbackLogin,
         active: editing.active ?? true,
@@ -112,7 +142,7 @@ export const DriversPage: React.FC = () => {
         </button>
       </div>
 
-      {driverError && (
+      {driverError && !editing && (
         <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium px-3.5 py-2.5 rounded-xl">
           {driverError}
         </div>
@@ -169,6 +199,7 @@ export const DriversPage: React.FC = () => {
                   </button>
                   <button
                     onClick={() => {
+                      setDriverError('');
                       setPortalPassword('');
                       setEditing(driver);
                     }}
@@ -301,9 +332,13 @@ export const DriversPage: React.FC = () => {
                 <label className="block text-xs font-medium text-slate-600 mb-1">Phone Number</label>
                 <input
                   type="tel"
+                  inputMode="tel"
                   required
                   value={editing.phone || ''}
-                  onChange={(e) => setEditing({ ...editing, phone: e.target.value })}
+                  onChange={(e) =>
+                    setEditing({ ...editing, phone: sanitizePhoneInput(e.target.value) })
+                  }
+                  placeholder="+91 98765 43210"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
                 />
               </div>
@@ -315,8 +350,14 @@ export const DriversPage: React.FC = () => {
                 <input
                   type="text"
                   value={editing.licenseNumber || ''}
-                  onChange={(e) => setEditing({ ...editing, licenseNumber: e.target.value })}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      licenseNumber: sanitizeUpperCodeInput(e.target.value, true),
+                    })
+                  }
+                  placeholder="HR-26-2020001234"
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm uppercase font-mono"
                 />
               </div>
               <div>
@@ -346,8 +387,15 @@ export const DriversPage: React.FC = () => {
               </label>
               <input
                 type="tel"
+                inputMode="tel"
                 value={editing.emergencyContact || ''}
-                onChange={(e) => setEditing({ ...editing, emergencyContact: e.target.value })}
+                onChange={(e) =>
+                  setEditing({
+                    ...editing,
+                    emergencyContact: sanitizePhoneInput(e.target.value),
+                  })
+                }
+                placeholder="+91 98765 00001"
                 className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
               />
             </div>
@@ -376,15 +424,18 @@ export const DriversPage: React.FC = () => {
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   Verification Ref / Badge #
                 </label>
-                <input
-                  type="text"
-                  value={editing.policeVerificationRef || ''}
-                  onChange={(e) =>
-                    setEditing({ ...editing, policeVerificationRef: e.target.value })
-                  }
-                  placeholder="PCC-2025-XXXX"
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
-                />
+                  <input
+                    type="text"
+                    value={editing.policeVerificationRef || ''}
+                    onChange={(e) =>
+                      setEditing({
+                        ...editing,
+                        policeVerificationRef: sanitizeUpperCodeInput(e.target.value, true),
+                      })
+                    }
+                    placeholder="PCC-2025-XXXX"
+                    className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm uppercase font-mono"
+                  />
               </div>
             </div>
 

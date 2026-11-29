@@ -1,18 +1,20 @@
 import React, { useState } from 'react';
-import { Bus as BusIcon, Plus, Trash2, Edit2, Layers } from 'lucide-react';
+import { Bus as BusIcon, Plus, Trash2, Edit2 } from 'lucide-react';
 import { useTransport } from '../services/realtimeStore';
-import type { Bus, TransportLevel } from '../types/models';
+import type { Bus } from '../types/models';
 import { useEscapeKey } from '../utils/useEscapeKey';
+import {
+  hasLettersAndDigits,
+  isValidPhone,
+  sanitizePhoneInput,
+  sanitizeUpperCodeInput,
+} from '../utils/validation';
 
 export const BusesPage: React.FC = () => {
-  const { buses, drivers, routes, students, levels, saveBus, deleteBus, saveLevel, deleteLevel } =
-    useTransport();
+  const { buses, drivers, routes, students, saveBus, deleteBus } = useTransport();
 
   const [editingBus, setEditingBus] = useState<Partial<Bus> | null>(null);
   const [busError, setBusError] = useState('');
-  const [showLevels, setShowLevels] = useState(false);
-  const [newLevelName, setNewLevelName] = useState('');
-  const [newLevelDesc, setNewLevelDesc] = useState('');
   useEscapeKey(Boolean(editingBus), () => setEditingBus(null));
 
   const openNewBus = () => {
@@ -23,7 +25,7 @@ export const BusesPage: React.FC = () => {
       plate: '',
       capacity: 30,
       model: '',
-      transportLevelId: levels[0]?.id || '',
+      transportLevelId: '',
       status: 'not_started',
     });
   };
@@ -32,17 +34,39 @@ export const BusesPage: React.FC = () => {
     e.preventDefault();
     setBusError('');
     if (!editingBus?.busNumber || !editingBus.plate) return;
+
+    const cleanBusNumber = sanitizeUpperCodeInput(editingBus.busNumber).trim();
+    const cleanPlate = sanitizeUpperCodeInput(editingBus.plate).trim();
+    if (!hasLettersAndDigits(cleanPlate)) {
+      setBusError('Plate Number must contain both capital letters and numbers (e.g. DL-1PC-9901).');
+      return;
+    }
+
+    const cleanAttendantPhone = editingBus.attendantPhone
+      ? sanitizePhoneInput(editingBus.attendantPhone).trim()
+      : '';
+    if (cleanAttendantPhone && !isValidPhone(cleanAttendantPhone)) {
+      setBusError('Attendant Phone must contain 10–15 digits.');
+      return;
+    }
+
+    const capacityNum = Number(editingBus.capacity);
+    if (!Number.isFinite(capacityNum) || capacityNum < 1 || capacityNum > 100) {
+      setBusError('Bus capacity must be between 1 and 100 seats.');
+      return;
+    }
+
     const res = await saveBus({
       id: editingBus.id || `bus-${Date.now()}`,
-      busNumber: editingBus.busNumber.trim(),
-      plate: editingBus.plate.trim(),
-      capacity: Number(editingBus.capacity) || 30,
+      busNumber: cleanBusNumber,
+      plate: cleanPlate,
+      capacity: capacityNum,
       model: editingBus.model?.trim() || 'Standard Coach',
-      transportLevelId: editingBus.transportLevelId || levels[0]?.id || '',
+      transportLevelId: editingBus.transportLevelId || '',
       driverId: editingBus.driverId || undefined,
       routeId: editingBus.routeId || undefined,
       attendantName: editingBus.attendantName?.trim() || undefined,
-      attendantPhone: editingBus.attendantPhone?.trim() || undefined,
+      attendantPhone: cleanAttendantPhone || undefined,
       fitnessExpiry: editingBus.fitnessExpiry || undefined,
       insuranceExpiry: editingBus.insuranceExpiry || undefined,
       pucExpiry: editingBus.pucExpiry || undefined,
@@ -57,42 +81,20 @@ export const BusesPage: React.FC = () => {
     setEditingBus(null);
   };
 
-  const handleAddLevel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newLevelName.trim()) return;
-    const item: TransportLevel = {
-      id: `lvl-${Date.now()}`,
-      name: newLevelName.trim(),
-      description: newLevelDesc.trim(),
-    };
-    await saveLevel(item);
-    setNewLevelName('');
-    setNewLevelDesc('');
-  };
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Buses & Transport Levels</h2>
+          <h2 className="text-lg font-bold text-slate-900">Buses</h2>
           <p className="text-xs text-slate-500">Manage fleet capacity, driver & route assignments</p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setShowLevels((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            Levels
-          </button>
-          <button
-            onClick={openNewBus}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm"
-          >
-            <Plus className="h-4 w-4" />
-            Add Bus
-          </button>
-        </div>
+        <button
+          onClick={openNewBus}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm"
+        >
+          <Plus className="h-4 w-4" />
+          Add Bus
+        </button>
       </div>
 
       {busError && !editingBus && (
@@ -101,57 +103,11 @@ export const BusesPage: React.FC = () => {
         </div>
       )}
 
-      {showLevels && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
-          <h3 className="text-sm font-bold text-slate-800">Transport Levels</h3>
-          <div className="flex flex-wrap gap-2">
-            {levels.map((lvl) => (
-              <div
-                key={lvl.id}
-                className="flex items-center gap-2 bg-slate-100 px-3 py-1.5 rounded-xl text-xs"
-              >
-                <span className="font-semibold text-slate-800">{lvl.name}</span>
-                <button
-                  onClick={() => deleteLevel(lvl.id)}
-                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-rose-600"
-                  aria-label={`Delete ${lvl.name}`}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-          <form onSubmit={handleAddLevel} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input
-              type="text"
-              value={newLevelName}
-              onChange={(e) => setNewLevelName(e.target.value)}
-              placeholder="Level name (e.g. Premium AC)"
-              className="border border-slate-200 rounded-xl px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              value={newLevelDesc}
-              onChange={(e) => setNewLevelDesc(e.target.value)}
-              placeholder="Short description"
-              className="border border-slate-200 rounded-xl px-3 py-2 text-xs"
-            />
-            <button
-              type="submit"
-              className="bg-slate-900 text-white rounded-xl px-3 py-2 text-xs font-semibold"
-            >
-              Add Level
-            </button>
-          </form>
-        </div>
-      )}
-
       {/* Bus List */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {buses.map((bus) => {
           const driver = drivers.find((d) => d.id === bus.driverId);
           const route = routes.find((r) => r.id === bus.routeId);
-          const level = levels.find((l) => l.id === bus.transportLevelId);
           const seatCount = students.filter((s) => s.busId === bus.id).length;
           const isFull = seatCount >= bus.capacity;
 
@@ -172,9 +128,7 @@ export const BusesPage: React.FC = () => {
                         {bus.plate}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-500">
-                      {bus.model} • {level?.name || 'Standard'}
-                    </p>
+                    <p className="text-xs text-slate-500">{bus.model}</p>
                   </div>
                 </div>
 
@@ -308,20 +262,32 @@ export const BusesPage: React.FC = () => {
                   type="text"
                   required
                   value={editingBus.busNumber || ''}
-                  onChange={(e) => setEditingBus({ ...editingBus, busNumber: e.target.value })}
+                  onChange={(e) =>
+                    setEditingBus({
+                      ...editingBus,
+                      busNumber: sanitizeUpperCodeInput(e.target.value),
+                    })
+                  }
                   placeholder="BUS-03"
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm uppercase"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Plate Number</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Plate Number
+                </label>
                 <input
                   type="text"
                   required
                   value={editingBus.plate || ''}
-                  onChange={(e) => setEditingBus({ ...editingBus, plate: e.target.value })}
+                  onChange={(e) =>
+                    setEditingBus({
+                      ...editingBus,
+                      plate: sanitizeUpperCodeInput(e.target.value),
+                    })
+                  }
                   placeholder="DL-1PC-9901"
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm uppercase font-mono"
                 />
               </div>
             </div>
@@ -332,6 +298,7 @@ export const BusesPage: React.FC = () => {
                 <input
                   type="number"
                   min={1}
+                  max={100}
                   required
                   value={editingBus.capacity || 30}
                   onChange={(e) =>
@@ -350,23 +317,6 @@ export const BusesPage: React.FC = () => {
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
                 />
               </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Transport Level</label>
-              <select
-                value={editingBus.transportLevelId || ''}
-                onChange={(e) =>
-                  setEditingBus({ ...editingBus, transportLevelId: e.target.value })
-                }
-                className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm bg-white"
-              >
-                {levels.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -419,8 +369,14 @@ export const BusesPage: React.FC = () => {
                 <label className="block text-xs font-medium text-slate-600 mb-1">Attendant Phone</label>
                 <input
                   type="tel"
+                  inputMode="tel"
                   value={editingBus.attendantPhone || ''}
-                  onChange={(e) => setEditingBus({ ...editingBus, attendantPhone: e.target.value })}
+                  onChange={(e) =>
+                    setEditingBus({
+                      ...editingBus,
+                      attendantPhone: sanitizePhoneInput(e.target.value),
+                    })
+                  }
                   placeholder="10-digit phone"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
                 />

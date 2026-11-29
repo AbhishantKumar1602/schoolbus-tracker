@@ -3,6 +3,7 @@ import { CalendarOff, MapPin, Plus, School, Trash2, Navigation, X } from 'lucide
 import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
 import { useTransport } from '../services/realtimeStore';
 import type { Route, RouteStop } from '../types/models';
+import { isValidPhone, sanitizePhoneInput } from '../utils/validation';
 
 export const RoutesPage: React.FC = () => {
   const { routes, school, updateSchool, saveRoute, deleteRoute } = useTransport();
@@ -103,11 +104,17 @@ export const RoutesPage: React.FC = () => {
 
   const handleSaveSchoolDetails = async (e: React.FormEvent) => {
     e.preventDefault();
+    setRouteError('');
+    const cleanPhone = schoolPhone ? sanitizePhoneInput(schoolPhone).trim() : '';
+    if (cleanPhone && !isValidPhone(cleanPhone)) {
+      setRouteError('School phone must contain 10–15 digits (no letters).');
+      return;
+    }
     await updateSchool({
       ...school,
       name: schoolName.trim() || school.name,
       address: schoolAddr.trim() || school.address,
-      phone: schoolPhone.trim() || undefined,
+      phone: cleanPhone || undefined,
       morningWindowStart: morningStart || school.morningWindowStart,
       morningWindowEnd: morningEnd || school.morningWindowEnd,
       afternoonWindowStart: afternoonStart || school.afternoonWindowStart,
@@ -212,8 +219,9 @@ export const RoutesPage: React.FC = () => {
               />
               <input
                 type="tel"
+                inputMode="tel"
                 value={schoolPhone}
-                onChange={(e) => setSchoolPhone(e.target.value)}
+                onChange={(e) => setSchoolPhone(sanitizePhoneInput(e.target.value))}
                 placeholder="School phone (for parents)"
                 className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
               />
