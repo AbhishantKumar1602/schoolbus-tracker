@@ -29,6 +29,7 @@ if (isFirebaseConfigured) {
   auth = getAuth(app);
   setPersistence(auth, browserLocalPersistence).catch(() => {});
   db = initializeFirestore(app, {
+    ignoreUndefinedProperties: true,
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
     }),
