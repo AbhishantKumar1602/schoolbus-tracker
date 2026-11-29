@@ -590,8 +590,12 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 </span>
               </div>
               <div className="text-xs text-slate-500 truncate mt-0.5">
-                {bus ? `${bus.busNumber} (${bus.plate})` : 'No bus assigned'} •{' '}
-                {route?.name || 'No route'}
+                {bus
+                  ? `${bus.busNumber} (${bus.plate})`
+                  : student.busId
+                  ? 'Bus Assigned (Off Duty)'
+                  : 'No bus assigned'}{' '}
+                • {route?.name || 'No route'}
               </div>
             </div>
           </div>
@@ -615,15 +619,15 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
         </div>
 
         {/* Live Attendance & ETA Status Banner */}
-        {!bus ? (
+        {!student.busId ? (
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-xs text-slate-600">
             No school bus is assigned yet. Please contact the School Transport Desk.
           </div>
-        ) : !activeTrip ? (
+        ) : !bus || !activeTrip ? (
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-extrabold text-slate-800">
-                {bus.busNumber} is Currently Off Duty
+                {bus ? `${bus.busNumber} is Currently Off Duty` : 'School Bus is Currently Off Duty'}
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
                 Morning {school.morningWindowStart}–{school.morningWindowEnd} • Afternoon{' '}
@@ -923,19 +927,23 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               <div className="bg-slate-50 rounded-xl p-2.5">
                 <div className="text-xs uppercase text-slate-500 font-semibold">Bus Plate</div>
                 <div className="font-bold text-slate-900 mt-0.5">
-                  {bus ? `${bus.busNumber} • ${bus.plate}` : 'Unassigned'}
+                  {bus
+                    ? `${bus.busNumber} • ${bus.plate}`
+                    : student.busId
+                    ? 'Shown on Duty'
+                    : 'Unassigned'}
                 </div>
               </div>
               <div className="bg-slate-50 rounded-xl p-2.5">
                 <div className="text-xs uppercase text-slate-500 font-semibold">Driver</div>
                 <div className="font-bold text-slate-900 mt-0.5">
-                  {driver?.name || 'Unassigned'}
+                  {driver?.name || (student.busId ? 'Shown on Duty' : 'Unassigned')}
                 </div>
               </div>
               <div className="bg-slate-50 rounded-xl p-2.5">
                 <div className="text-xs uppercase text-slate-500 font-semibold">Attendant</div>
                 <div className="font-bold text-slate-900 mt-0.5">
-                  {bus?.attendantName || 'Not listed'}
+                  {bus?.attendantName || (student.busId && !bus ? 'Shown on Duty' : 'Not listed')}
                 </div>
                 {bus?.attendantPhone && (
                   <a
@@ -962,7 +970,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               </a>
             ) : (
               <div className="min-h-[44px] flex items-center justify-center py-3.5 px-3 rounded-2xl bg-slate-100 text-slate-500 text-xs font-semibold">
-                No Driver Assigned
+                {student.busId ? 'Bus Currently Off Duty' : 'No Driver Assigned'}
               </div>
             )}
 

@@ -898,13 +898,13 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     );
   };
 
-  const disconnectLocationService = () => {
+  const disconnectLocationService = (syncBusDoc = true) => {
     if (watchIdRef.current !== null && 'geolocation' in navigator) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
     setGpsStreamOn(false);
-    if (busRef.current) setGpsActiveRef.current(busRef.current.id, false);
+    if (syncBusDoc && busRef.current) setGpsActiveRef.current(busRef.current.id, false);
   };
 
   const startDutyConfirmed = async () => {
@@ -1414,7 +1414,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             type="button"
             disabled={!isOnDuty}
             title={isOnDuty ? 'Toggle live GPS stream' : 'Start Duty to share live GPS'}
-            onClick={gpsStreamOn ? disconnectLocationService : connectLocationService}
+            onClick={() => (gpsStreamOn ? disconnectLocationService(true) : connectLocationService())}
             className={`min-h-[44px] px-3 py-3 rounded-2xl text-xs font-bold flex items-center gap-1 border disabled:opacity-45 ${
               gpsStreamOn
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -2221,7 +2221,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 onClick={async () => {
                   isOnDutyRef.current = false;
                   await endTripWithSafety(activeTrip.id);
-                  disconnectLocationService();
+                  disconnectLocationService(false);
                   setSafetyModalOpen(false);
                 }}
                 className="flex-1 min-h-[44px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm font-bold"

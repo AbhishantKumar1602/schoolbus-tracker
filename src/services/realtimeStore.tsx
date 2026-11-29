@@ -2399,6 +2399,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const setBusGpsActive = async (busId: string, gpsActive: boolean) => {
     const target = buses.find((b) => b.id === busId);
     if (!target) return;
+    if (target.liveLocation?.gpsActive === gpsActive) return;
     const nextLiveLocation: NonNullable<Bus['liveLocation']> = target.liveLocation
       ? { ...target.liveLocation, gpsActive }
       : {
@@ -2411,7 +2412,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (isFirebaseConfigured && db) {
       await updateDoc(tenantDoc('buses', busId), {
         liveLocation: nextLiveLocation,
-      });
+      }).catch(() => {});
       return;
     }
     const nextBuses = upsertLocal(buses, {
