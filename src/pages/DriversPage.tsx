@@ -57,6 +57,8 @@ export const DriversPage: React.FC = () => {
         assignedBusId: editing.assignedBusId,
         policeVerificationStatus: editing.policeVerificationStatus || 'pending',
         policeVerificationRef: editing.policeVerificationRef?.trim() || undefined,
+        policeVerificationDate: editing.policeVerificationDate || undefined,
+        medicalExpiry: editing.medicalExpiry || undefined,
         badgeNumber: editing.badgeNumber?.trim() || undefined,
       },
       portalPassword.trim() || undefined
@@ -363,6 +365,33 @@ export const DriversPage: React.FC = () => {
                   }
                   placeholder="PCC-2025-XXXX"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Police Verification Date
+                </label>
+                <input
+                  type="date"
+                  value={editing.policeVerificationDate || ''}
+                  onChange={(e) =>
+                    setEditing({ ...editing, policeVerificationDate: e.target.value })
+                  }
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Medical Fitness Expiry
+                </label>
+                <input
+                  type="date"
+                  value={editing.medicalExpiry || ''}
+                  onChange={(e) => setEditing({ ...editing, medicalExpiry: e.target.value })}
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
                 />
               </div>
             </div>

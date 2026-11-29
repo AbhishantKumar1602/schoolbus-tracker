@@ -66,6 +66,8 @@ export interface Driver {
   assignedBusId?: string;
   policeVerificationStatus?: 'verified' | 'pending' | 'expired';
   policeVerificationRef?: string;
+  policeVerificationDate?: string;
+  medicalExpiry?: string;
   badgeNumber?: string;
 }
 

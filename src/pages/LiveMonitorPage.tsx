@@ -81,6 +81,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
   const [backupBusId, setBackupBusId] = useState<string>('');
   const [showCompletedTrips, setShowCompletedTrips] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const seenSosIdsRef = React.useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 5000);
@@ -90,6 +91,36 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
   const runningCount = buses.filter((b) => b.status === 'running').length;
   const liveGpsCount = buses.filter((b) => getGpsSignalStatus(b.liveLocation, now).isLive).length;
   const openAlerts = alerts.filter((a) => !a.resolved);
+
+  // SAF-01: Play audible emergency alarm when a new unresolved SOS alert arrives
+  useEffect(() => {
+    const openSos = openAlerts.filter((a) => a.type === 'sos');
+    const fresh = openSos.filter((a) => !seenSosIdsRef.current.has(a.id));
+    openSos.forEach((a) => seenSosIdsRef.current.add(a.id));
+    if (fresh.length === 0) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        [0, 0.25, 0.5].forEach((offset) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.value = 880;
+          gain.gain.setValueAtTime(0.14, ctx.currentTime + offset);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.18);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ctx.currentTime + offset);
+          osc.stop(ctx.currentTime + offset + 0.2);
+        });
+      }
+    } catch {
+      // ignore browser autoplay restriction
+    }
+  }, [openAlerts]);
   const pendingPickups = pickupRequests.filter((r) => r.status === 'pending').length;
   const completedTrips = trips
     .filter((t) => t.status === 'ended')

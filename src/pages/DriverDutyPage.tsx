@@ -213,6 +213,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     : buses.find((b) => b.id === adminPreviewBusId) || buses[0];
 
   const driver = isStandalone ? loggedDriver : drivers.find((d) => d.id === bus?.driverId);
+  const isLicenseExpired = Boolean(
+    driver?.licenseExpiry && new Date(`${driver.licenseExpiry}T23:59:59`).getTime() < Date.now()
+  );
   const route = routes.find((r) => r.id === bus?.routeId);
   const activeTrip = trips.find(
     (t) => t.busId === bus?.id && t.type === tripType && t.status === 'running'
@@ -1145,12 +1148,19 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           </button>
         </div>
 
+        {isLicenseExpired && (
+          <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl px-3 py-2 text-xs font-bold">
+            Duty Blocked: Driving license expired on {driver?.licenseExpiry}. Contact School Admin to renew.
+          </div>
+        )}
+
         <div className="flex items-center gap-2">
           {!isOnDuty ? (
             <button
               type="button"
+              disabled={isLicenseExpired}
               onClick={handleStartDuty}
-              className="flex-1 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm"
+              className="flex-1 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm"
             >
               <Play className="h-4 w-4 fill-current" />
               {t.startDuty}

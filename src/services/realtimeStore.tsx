@@ -17,6 +17,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { getDistanceKm } from '../utils/geo';
 import { callAdminApi } from './adminApi';
 import { auth, db, isFirebaseConfigured } from './firebase';
 import {
@@ -323,6 +324,11 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const channelRef = React.useRef<BroadcastChannel | null>(null);
   const syncVersionRef = React.useRef<number>(0);
   const lastOverspeedAlertRef = React.useRef<Map<string, number>>(new Map());
+  const overspeedSinceRef = React.useRef<Map<string, number>>(new Map());
+  const offRouteSinceRef = React.useRef<Map<string, number>>(new Map());
+  const lastOffRouteAlertRef = React.useRef<Map<string, number>>(new Map());
+  const stopAnchorRef = React.useRef<Map<string, { lat: number; lng: number; since: number }>>(new Map());
+  const lastLongStopAlertRef = React.useRef<Map<string, number>>(new Map());
 
   const adminUser: AdminUser | null =
     session && session.role === 'admin'
@@ -1185,6 +1191,16 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const saveBus = async (bus: Bus): Promise<{ ok: boolean; error?: string }> => {
+    // SAF-03: Block assigning a driver with an expired driving license
+    if (bus.driverId) {
+      const drv = drivers.find((d) => d.id === bus.driverId);
+      if (drv?.licenseExpiry && new Date(`${drv.licenseExpiry}T23:59:59`).getTime() < Date.now()) {
+        return {
+          ok: false,
+          error: `Cannot assign ${drv.name}: driving license expired on ${drv.licenseExpiry}.`,
+        };
+      }
+    }
     // FUN-03: Block lowering bus capacity below currently assigned student count
     const assignedCount = students.filter((s) => s.busId === bus.id).length;
     if (bus.capacity < assignedCount) {
@@ -1501,6 +1517,13 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const startTrip = async (busId: string, type: TripType): Promise<Trip | null> => {
     const bus = buses.find((b) => b.id === busId);
     if (!bus) return null;
+    // SAF-03: Block starting duty if assigned driver's license is expired
+    if (bus.driverId) {
+      const drv = drivers.find((d) => d.id === bus.driverId);
+      if (drv?.licenseExpiry && new Date(`${drv.licenseExpiry}T23:59:59`).getTime() < Date.now()) {
+        return null;
+      }
+    }
 
     const existing = trips.find(
       (t) => t.busId === busId && t.type === type && t.status === 'running'
@@ -1727,6 +1750,17 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
     if (isFirebaseConfigured && db) {
       await setDoc(tenantDoc('alerts', alert.id), alert);
+      // SAF-01: Trigger out-of-app server-side SOS escalation (audit log + webhook/SMS/call)
+      if (type === 'sos' && auth?.currentUser) {
+        callAdminApi('notifySos', {
+          orgSlug: activeOrgSlug,
+          busNumber: bus?.busNumber || 'Bus',
+          driverName,
+          message: alert.message,
+          lat,
+          lng,
+        }).catch(() => {});
+      }
       return;
     }
     const next = [alert, ...alerts];
@@ -1788,23 +1822,91 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ? { gpsActive: target.liveLocation.gpsActive }
         : {}),
     };
-    // SAF-02: Auto-flag CBSE school-bus overspeed (>40 km/h while running), throttled to 1 alert/5 min per bus
-    if (nextStatus === 'running' && speedKmh !== undefined && speedKmh > 40) {
-      const lastAt = lastOverspeedAlertRef.current.get(busId) || 0;
-      if (Date.now() - lastAt > 5 * 60 * 1000) {
-        lastOverspeedAlertRef.current.set(busId, Date.now());
-        const speedAlert: AlertItem = {
-          id: `alt-overspeed-${Date.now()}`,
-          busId,
-          type: 'overspeed',
-          message: `OVERSPEED (${speedKmh} km/h > 40 km/h limit) on ${target.busNumber} at ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-          createdAt: Date.now(),
-          resolved: false,
-        };
-        if (isFirebaseConfigured && db) {
-          setDoc(tenantDoc('alerts', speedAlert.id), speedAlert).catch(() => {});
+    // SAF-02: Automated safety alerts while running (sustained overspeed >40 km/h >15s, off-route >500m, long-stop >5m)
+    const nowMs = Date.now();
+    if (nextStatus === 'running') {
+      // 1) Sustained overspeed (>40 km/h for >15 seconds)
+      if (speedKmh !== undefined && speedKmh > 40) {
+        const since = overspeedSinceRef.current.get(busId) ?? nowMs;
+        if (!overspeedSinceRef.current.has(busId)) overspeedSinceRef.current.set(busId, since);
+        const lastAt = lastOverspeedAlertRef.current.get(busId) || 0;
+        if (nowMs - since >= 15_000 && nowMs - lastAt > 5 * 60 * 1000) {
+          lastOverspeedAlertRef.current.set(busId, nowMs);
+          const speedAlert: AlertItem = {
+            id: `alt-overspeed-${nowMs}`,
+            busId,
+            type: 'overspeed',
+            message: `OVERSPEED (${speedKmh} km/h > 40 km/h CBSE limit for >15s) on ${target.busNumber} at ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+            createdAt: nowMs,
+            resolved: false,
+          };
+          if (isFirebaseConfigured && db) {
+            setDoc(tenantDoc('alerts', speedAlert.id), speedAlert).catch(() => {});
+          }
+        }
+      } else {
+        overspeedSinceRef.current.delete(busId);
+      }
+
+      // 2) Route deviation (>500m from nearest route stop / campus for >30s)
+      const busRoute = routes.find((r) => r.id === target.routeId);
+      const routePoints: { lat: number; lng: number }[] = [
+        { lat: school.lat, lng: school.lng },
+        ...(busRoute?.stops.map((sp) => ({ lat: sp.lat, lng: sp.lng })) || []),
+      ];
+      if (routePoints.length > 1) {
+        const minDistKm = Math.min(
+          ...routePoints.map((pt) => getDistanceKm(lat, lng, pt.lat, pt.lng))
+        );
+        if (minDistKm > 0.5) {
+          const offSince = offRouteSinceRef.current.get(busId) ?? nowMs;
+          if (!offRouteSinceRef.current.has(busId)) offRouteSinceRef.current.set(busId, offSince);
+          const lastOff = lastOffRouteAlertRef.current.get(busId) || 0;
+          if (nowMs - offSince >= 30_000 && nowMs - lastOff > 5 * 60 * 1000) {
+            lastOffRouteAlertRef.current.set(busId, nowMs);
+            const offAlert: AlertItem = {
+              id: `alt-offroute-${nowMs}`,
+              busId,
+              type: 'off_route',
+              message: `ROUTE DEVIATION (${minDistKm.toFixed(2)} km off route) on ${target.busNumber} at ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+              createdAt: nowMs,
+              resolved: false,
+            };
+            if (isFirebaseConfigured && db) {
+              setDoc(tenantDoc('alerts', offAlert.id), offAlert).catch(() => {});
+            }
+          }
+        } else {
+          offRouteSinceRef.current.delete(busId);
         }
       }
+
+      // 3) Unscheduled long-stop (>5 min within 40m radius away from campus)
+      const distSchoolKm = getDistanceKm(lat, lng, school.lat, school.lng);
+      const anchor = stopAnchorRef.current.get(busId);
+      if (!anchor || getDistanceKm(lat, lng, anchor.lat, anchor.lng) > 0.04) {
+        stopAnchorRef.current.set(busId, { lat, lng, since: nowMs });
+      } else if (distSchoolKm > 0.3 && nowMs - anchor.since >= 5 * 60 * 1000) {
+        const lastStop = lastLongStopAlertRef.current.get(busId) || 0;
+        if (nowMs - lastStop > 10 * 60 * 1000) {
+          lastLongStopAlertRef.current.set(busId, nowMs);
+          const stopAlert: AlertItem = {
+            id: `alt-longstop-${nowMs}`,
+            busId,
+            type: 'long_stop',
+            message: `LONG STOP (>5 min stationary mid-trip) on ${target.busNumber} at ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+            createdAt: nowMs,
+            resolved: false,
+          };
+          if (isFirebaseConfigured && db) {
+            setDoc(tenantDoc('alerts', stopAlert.id), stopAlert).catch(() => {});
+          }
+        }
+      }
+    } else {
+      overspeedSinceRef.current.delete(busId);
+      offRouteSinceRef.current.delete(busId);
+      stopAnchorRef.current.delete(busId);
     }
     // OPS-01 + TC-03: Single-document updateDoc (1 write/ping, complies with driver Firestore Rules)
     if (isFirebaseConfigured && db) {

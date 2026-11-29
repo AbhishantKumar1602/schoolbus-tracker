@@ -522,6 +522,68 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return res.status(200).json({ ok: true });
     }
 
+    if (action === 'notifySos') {
+      const orgSlug = sanitizeSlug(String(body.orgSlug || ''));
+      if (!callerRole || callerOrgSlug !== orgSlug || !['driver', 'admin'].includes(callerRole)) {
+        return res.status(403).json({ error: 'Authorized school driver or admin required.' });
+      }
+      const busNumber = String(body.busNumber || 'Bus').slice(0, 40);
+      const driverName = String(body.driverName || 'Driver').slice(0, 80);
+      const message = String(body.message || 'SOS Emergency').slice(0, 300);
+      const lat = Number(body.lat);
+      const lng = Number(body.lng);
+      const mapsUrl =
+        Number.isFinite(lat) && Number.isFinite(lng)
+          ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
+          : '';
+
+      const orgSnap = await db.collection('organizations').doc(orgSlug).get();
+      const orgData = orgSnap.exists ? (orgSnap.data() as { name?: string; adminEmail?: string }) : {};
+
+      await db
+        .collection('tenants')
+        .doc(orgSlug)
+        .collection('auditLogs')
+        .add({
+          action: 'sosEscalation',
+          actorUid: decoded.uid,
+          actorRole: callerRole,
+          busNumber,
+          driverName,
+          message,
+          mapsUrl,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+      const webhookUrl = process.env.SOS_WEBHOOK_URL || '';
+      let webhookSent = false;
+      if (webhookUrl) {
+        try {
+          const resp = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              event: 'SCHOOL_BUS_SOS',
+              schoolSlug: orgSlug,
+              schoolName: orgData.name || orgSlug,
+              adminEmail: orgData.adminEmail || '',
+              busNumber,
+              driverName,
+              message,
+              lat: Number.isFinite(lat) ? lat : null,
+              lng: Number.isFinite(lng) ? lng : null,
+              mapsUrl,
+              timestamp: new Date().toISOString(),
+            }),
+          });
+          webhookSent = resp.ok;
+        } catch {
+          webhookSent = false;
+        }
+      }
+      return res.status(200).json({ ok: true, webhookSent, mapsUrl });
+    }
+
     return res.status(400).json({ error: `Unknown action "${action}".` });
   } catch (err) {
     return res.status(500).json({
