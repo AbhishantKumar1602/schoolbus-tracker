@@ -159,7 +159,12 @@ service cloud.firestore {
                           || resource.data.liveLocation == null
                           || !('updatedAt' in resource.data.liveLocation)
                           || request.resource.data.liveLocation.updatedAt >= resource.data.liveLocation.updatedAt + 4000
-                          || (request.resource.data.liveLocation.gpsActive != resource.data.liveLocation.gpsActive))
+                          || ('gpsActive' in request.resource.data.liveLocation
+                              && request.resource.data.liveLocation.gpsActive is bool
+                              && (!('gpsActive' in resource.data.liveLocation)
+                                  || request.resource.data.liveLocation.gpsActive != resource.data.liveLocation.gpsActive)))
+                      && (!('gpsActive' in request.resource.data.liveLocation)
+                          || request.resource.data.liveLocation.gpsActive is bool)
                       && (!('accuracyMeters' in request.resource.data.liveLocation)
                           || request.resource.data.liveLocation.accuracyMeters == null
                           || (request.resource.data.liveLocation.accuracyMeters is number

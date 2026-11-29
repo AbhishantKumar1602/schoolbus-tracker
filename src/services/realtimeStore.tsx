@@ -1916,7 +1916,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const updatedBus: Bus = {
       ...bus,
       status: 'running',
-      liveLocation: { lat: startLat, lng: startLng, updatedAt: Date.now(), speedKmh: 24 },
+      liveLocation: { lat: startLat, lng: startLng, updatedAt: Date.now(), speedKmh: 24, gpsActive: false },
     };
 
     if (isFirebaseConfigured && db) {
