@@ -1200,14 +1200,13 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     })),
   ];
 
-  const fitBoundsPoints: [number, number][] | undefined = useMemo(() => {
-    if (!effectiveNavTarget) return undefined;
-    return [
-      [busLat, busLng],
-      [effectiveNavTarget.lat, effectiveNavTarget.lng],
-      ...roadTargetList.map((item) => [item.lat, item.lng] as [number, number]),
-    ];
-  }, [busLat, busLng, effectiveNavTarget, roadTargetList]);
+  const fitBoundsPoints: [number, number][] | undefined = effectiveNavTarget
+    ? [
+        [busLat, busLng],
+        [effectiveNavTarget.lat, effectiveNavTarget.lng],
+        ...roadTargetList.map((item) => [item.lat, item.lng] as [number, number]),
+      ]
+    : undefined;
 
   return (
     <div className="space-y-3 pb-16">
