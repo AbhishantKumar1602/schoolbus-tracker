@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
+import { LegalFooterLinks } from './components/LegalModal';
 import { MobileShell, type AdminTab } from './components/MobileShell';
 import { TransportProvider, useTransport } from './services/realtimeStore';
 
@@ -38,7 +39,7 @@ const PageLoader: React.FC = () => (
 );
 
 const PortalAppContent: React.FC = () => {
-  const { session, authLoading, logoutPortal } = useTransport();
+  const { session, authLoading, logoutPortal, school, activeOrg } = useTransport();
   const [activeTab, setActiveTab] = useState<AdminTab>('monitor');
 
   if (authLoading) {
@@ -57,9 +58,14 @@ const PortalAppContent: React.FC = () => {
   // Super Admin (CEO / Organization Registry only — zero child school data)
   if (session.role === 'super_admin') {
     return (
-      <Suspense fallback={<PageLoader />}>
-        <SuperAdminPage />
-      </Suspense>
+      <div className="min-h-dvh bg-slate-50 flex flex-col">
+        <div className="flex-1">
+          <Suspense fallback={<PageLoader />}>
+            <SuperAdminPage />
+          </Suspense>
+        </div>
+        <LegalFooterLinks className="py-4 border-t border-slate-200/80" />
+      </div>
     );
   }
 
@@ -74,6 +80,11 @@ const PortalAppContent: React.FC = () => {
             onSignOut={logoutPortal}
           />
         </Suspense>
+        <LegalFooterLinks
+          schoolName={school.name}
+          schoolAdminEmail={activeOrg.adminEmail}
+          className="mt-6 pt-4 border-t border-slate-200/80"
+        />
       </div>
     );
   }
@@ -88,6 +99,11 @@ const PortalAppContent: React.FC = () => {
             onSignOut={logoutPortal}
           />
         </Suspense>
+        <LegalFooterLinks
+          schoolName={school.name}
+          schoolAdminEmail={activeOrg.adminEmail}
+          className="mt-6 pt-4 border-t border-slate-200/80"
+        />
       </div>
     );
   }
