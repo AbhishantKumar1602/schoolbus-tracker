@@ -71,22 +71,23 @@ const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 export default async function handler(req: VercelReq, res: VercelRes) {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  // SEC-01: Fail-closed Bearer-only auth (never accept ?key= in query string logs)
   const cronSecret = (process.env.CRON_SECRET || '').trim();
-  if (cronSecret) {
-    const authHeader = String(req.headers.authorization || '').trim();
-    const bearer = authHeader.toLowerCase().startsWith('bearer ')
-      ? authHeader.slice(7).trim()
-      : '';
-    const parsedUrl = new URL(req.url || '/', 'http://localhost');
-    const queryKey = (parsedUrl.searchParams.get('key') || '').trim();
-    const provided = bearer || queryKey;
-    if (!provided || !safeEqual(provided, cronSecret)) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
+  if (!cronSecret) {
+    return res.status(500).json({ error: 'CRON_SECRET is not configured on the server.' });
+  }
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearer = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  if (!bearer || !safeEqual(bearer, cronSecret)) {
+    return res.status(401).json({ error: 'Unauthorized' });
   }
 
   try {
@@ -106,6 +107,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const orgsSnap = await db.collection('organizations').where('status', '==', 'active').get();
     let checkedOrgs = 0;
     let closedTrips = 0;
+    let closedAttendanceDocs = 0;
     const closedDetails: { slug: string; tripId: string; busId: string }[] = [];
 
     for (const orgDoc of orgsSnap.docs) {
@@ -145,6 +147,26 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           }
         }
 
+        // REL-03: Sync parent-facing tripAttendance projection & apply 30-day TTL
+        const attSnap = await tenantRef
+          .collection('tripAttendance')
+          .where('tripId', '==', tripDoc.id)
+          .get();
+        if (!attSnap.empty) {
+          for (let i = 0; i < attSnap.docs.length; i += 400) {
+            const batch = db.batch();
+            attSnap.docs.slice(i, i + 400).forEach((attDoc) => {
+              batch.update(attDoc.ref, {
+                tripStatus: 'ended',
+                endedAt: nowMs,
+                ttlExpiresAt,
+              });
+            });
+            await batch.commit();
+          }
+          closedAttendanceDocs += attSnap.size;
+        }
+
         const alertId = `alt-autoclose-${tripDoc.id}`;
         await tenantRef.collection('alerts').doc(alertId).set({
           id: alertId,
@@ -152,6 +174,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           type: 'delay',
           message: `Trip ${tripDoc.id} auto-closed after exceeding 4 hours without driver completion.`,
           createdAt: nowMs,
+          ttlExpiresAt,
           resolved: false,
         });
 
@@ -164,6 +187,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ok: true,
       checkedOrgs,
       closedTrips,
+      closedAttendanceDocs,
       closedDetails,
       timestamp: nowMs,
     });

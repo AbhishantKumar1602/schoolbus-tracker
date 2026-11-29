@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import {
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
@@ -17,6 +18,7 @@ import {
   serverTimestamp,
   setDoc,
   terminate,
+  Timestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -110,6 +112,7 @@ interface TransportContextValue {
   toggleOrganizationStatus: (slug: string) => Promise<void>;
   resetSchoolAdminPassword: (slug: string, newPassword: string) => Promise<void>;
   loginPortal: (loginId: string, password: string) => Promise<PortalSession>;
+  requestPasswordReset: (email: string) => Promise<void>;
   logoutPortal: () => Promise<void>;
   logoutAdmin: () => Promise<void>;
   updateSchool: (school: SchoolConfig) => Promise<void>;
@@ -637,6 +640,20 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             serverEndedAt: serverTimestamp(),
             serverUpdatedAt: serverTimestamp(),
           }).catch(() => {});
+          const firestore = db;
+          Object.values(endedTrip.attendance).forEach((att) => {
+            setDoc(doc(firestore, 'tenants', activeOrgSlug, 'tripAttendance', `${trp.id}_${att.studentId}`), {
+              ...att,
+              id: `${trp.id}_${att.studentId}`,
+              tripId: trp.id,
+              busId: trp.busId,
+              type: trp.type,
+              tripStatus: 'ended',
+              ...(trp.startedAt !== undefined ? { startedAt: trp.startedAt } : {}),
+              endedAt: nowMs,
+              ttlExpiresAt,
+            }).catch(() => {});
+          });
           if (targetBus) {
             updateDoc(doc(db, 'tenants', activeOrgSlug, 'buses', targetBus.id), {
               status: 'ended',
@@ -645,7 +662,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 : {}),
             }).catch(() => {});
           }
-          setDoc(doc(db, 'tenants', activeOrgSlug, 'alerts', autoAlert.id), autoAlert).catch(() => {});
+          setDoc(doc(db, 'tenants', activeOrgSlug, 'alerts', autoAlert.id), {
+            ...autoAlert,
+            ttlExpiresAt,
+          }).catch(() => {});
         }
       });
     };
@@ -1305,6 +1325,17 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return verifiedSession;
   };
 
+  const requestPasswordReset = async (email: string) => {
+    const clean = email.trim().toLowerCase();
+    if (!clean || !clean.includes('@')) {
+      throw new Error('Please enter a valid registered email address.');
+    }
+    if (!isFirebaseConfigured || !auth) {
+      throw new Error('Password reset requires Firebase Authentication.');
+    }
+    await sendPasswordResetEmail(auth, clean);
+  };
+
   const logoutPortal = async () => {
     if (isFirebaseConfigured && auth) {
       await signOut(auth).catch(() => {});
@@ -1322,11 +1353,34 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await terminate(db);
         await clearIndexedDbPersistence(db);
       } catch {
-        // ignore if another tab holds persistence
+        // Another tab may hold IndexedDB lock; reload still clears in-memory state
       }
       window.location.reload();
     }
   };
+
+  // SEC-10: Auto-signout after 12 hours of inactivity on shared/lost phones
+  useEffect(() => {
+    if (!session) return;
+    const IDLE_TIMEOUT_MS = 12 * 60 * 60 * 1000;
+    let lastActivityAt = Date.now();
+    const touch = () => {
+      lastActivityAt = Date.now();
+    };
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'focus'];
+    events.forEach((ev) => window.addEventListener(ev, touch, { passive: true }));
+    document.addEventListener('visibilitychange', touch);
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastActivityAt >= IDLE_TIMEOUT_MS) {
+        logoutPortal().catch(() => {});
+      }
+    }, 5 * 60 * 1000);
+    return () => {
+      window.clearInterval(timer);
+      events.forEach((ev) => window.removeEventListener(ev, touch));
+      document.removeEventListener('visibilitychange', touch);
+    };
+  }, [session]);
 
   const logoutAdmin = logoutPortal;
 
@@ -1369,7 +1423,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const saveDriver = async (driver: Driver, portalPassword?: string) => {
     if (isFirebaseConfigured && db) {
-      await setDoc(tenantDoc('drivers', driver.id), driver);
+      const licenseExpiryTs = driver.licenseExpiry
+        ? Timestamp.fromDate(new Date(`${driver.licenseExpiry}T23:59:59`))
+        : null;
+      await setDoc(tenantDoc('drivers', driver.id), { ...driver, licenseExpiryTs });
       await setDoc(tenantDoc('driverPublic', driver.id), {
         id: driver.id,
         name: driver.name,
@@ -1462,7 +1519,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (isFirebaseConfigured && db) {
       await Promise.all([
         ...nextBuses.map((b) => setDoc(tenantDoc('buses', b.id), b)),
-        ...nextDrivers.map((d) => setDoc(tenantDoc('drivers', d.id), d)),
+        ...nextDrivers.map((d) => setDoc(tenantDoc('drivers', d.id), d, { merge: true })),
         ...nextDrivers.map((d) =>
           setDoc(tenantDoc('driverPublic', d.id), {
             id: d.id,
@@ -1926,8 +1983,11 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ...(trip.endedAt !== undefined ? { endedAt: trip.endedAt } : {}),
       };
       if (session?.role === 'student') {
-        // Parent writes ONLY to isolated tripAttendance doc (never overwrites other students' attendance)
-        await setDoc(tenantDoc('tripAttendance', `${tripId}_${studentId}`), attDoc);
+        // SEC-02: Parent updates ONLY status & updatedAt on existing running tripAttendance doc
+        await updateDoc(tenantDoc('tripAttendance', `${tripId}_${studentId}`), {
+          status,
+          updatedAt: now,
+        });
       } else {
         // Atomic field update prevents concurrent driver/parent lost-update overwrites
         await Promise.all([
@@ -2096,7 +2156,8 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       resolved: false,
     };
     if (isFirebaseConfigured && db) {
-      await setDoc(tenantDoc('alerts', alert.id), alert);
+      const ttlExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      await setDoc(tenantDoc('alerts', alert.id), { ...alert, ttlExpiresAt });
       // SAF-01: Trigger out-of-app server-side SOS escalation (audit log + webhook/SMS/call)
       if (type === 'sos' && auth?.currentUser) {
         callAdminApi('notifySos', {
@@ -2220,7 +2281,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             resolved: false,
           };
           if (isFirebaseConfigured && db) {
-            setDoc(tenantDoc('alerts', speedAlert.id), speedAlert).catch(() => {});
+            setDoc(tenantDoc('alerts', speedAlert.id), {
+              ...speedAlert,
+              ttlExpiresAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000),
+            }).catch(() => {});
           }
         }
       } else {
@@ -2251,7 +2315,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               resolved: false,
             };
             if (isFirebaseConfigured && db) {
-              setDoc(tenantDoc('alerts', offAlert.id), offAlert).catch(() => {});
+              setDoc(tenantDoc('alerts', offAlert.id), {
+                ...offAlert,
+                ttlExpiresAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000),
+              }).catch(() => {});
             }
           }
         } else {
@@ -2277,7 +2344,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             resolved: false,
           };
           if (isFirebaseConfigured && db) {
-            setDoc(tenantDoc('alerts', stopAlert.id), stopAlert).catch(() => {});
+            setDoc(tenantDoc('alerts', stopAlert.id), {
+              ...stopAlert,
+              ttlExpiresAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000),
+            }).catch(() => {});
           }
         }
       }
@@ -2357,6 +2427,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         toggleOrganizationStatus,
         resetSchoolAdminPassword,
         loginPortal,
+        requestPasswordReset,
         logoutPortal,
         logoutAdmin,
         updateSchool,

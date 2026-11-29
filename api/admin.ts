@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { cert, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
 import {
   getAuth,
+  type Auth,
   type DecodedIdToken,
   type UpdateRequest,
   type UserRecord,
@@ -28,6 +29,62 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+// SEC-05 / SEC-07: Lightweight sliding-window rate limiter (per serverless instance)
+const rateLimitBuckets = new Map<string, number[]>();
+
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const timestamps = (rateLimitBuckets.get(key) || []).filter((ts) => ts > cutoff);
+  if (timestamps.length >= maxRequests) {
+    rateLimitBuckets.set(key, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  rateLimitBuckets.set(key, timestamps);
+  if (rateLimitBuckets.size > 5000) {
+    for (const [k, v] of rateLimitBuckets.entries()) {
+      if (v.length === 0 || v[v.length - 1] <= cutoff) {
+        rateLimitBuckets.delete(k);
+      }
+    }
+  }
+  return true;
+}
+
+function getClientIp(req: IncomingMessage): string {
+  const xff = String(req.headers['x-forwarded-for'] || '').trim();
+  if (xff) return xff.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+const WEAK_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  'password',
+  'password1',
+  'password123',
+  'qwerty123',
+  'admin123',
+  'school123',
+  'driver123',
+  'student123',
+]);
+
+function isStrongEnoughPassword(pw: string): boolean {
+  if (pw.length < 8) return false;
+  if (WEAK_PASSWORDS.has(pw.toLowerCase())) return false;
+  return true;
+}
+
+const DEFAULT_EMAIL_DOMAIN = (process.env.DEFAULT_EMAIL_DOMAIN || 'schoolbus.internal').trim();
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+const AIS140_OVERSPEED_KMH = 40;
+const AIS140_ALERT_COOLDOWN_MS = 2 * 60 * 1000;
+const ais140OverspeedCooldown = new Map<string, number>();
+
+// SEC-06: Include every tenant subcollection (including announcements)
 const TENANT_SUBCOLLECTIONS = [
   'school',
   'transportLevels',
@@ -41,6 +98,7 @@ const TENANT_SUBCOLLECTIONS = [
   'pickupRequests',
   'alerts',
   'auditLogs',
+  'announcements',
 ];
 
 async function deleteCollectionInBatches(db: Firestore, colPath: string) {
@@ -51,6 +109,59 @@ async function deleteCollectionInBatches(db: Firestore, colPath: string) {
     const batch = db.batch();
     snap.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
+  }
+}
+
+// SEC-03: Suspend/reactivate/revoke ALL tenant users (admin + drivers + parents)
+async function setTenantUsersDisabled(
+  db: Firestore,
+  fbAuth: Auth,
+  slug: string,
+  adminUid: string | undefined,
+  disabled: boolean
+) {
+  if (adminUid) {
+    await fbAuth.updateUser(adminUid, { disabled }).catch(() => {});
+    if (disabled) {
+      await fbAuth.revokeRefreshTokens(adminUid).catch(() => {});
+    }
+  }
+  const [drvSnap, stuSnap] = await Promise.all([
+    db.collection('tenants').doc(slug).collection('drivers').get(),
+    db.collection('tenants').doc(slug).collection('students').get(),
+  ]);
+  const emails = new Set<string>();
+  drvSnap.forEach((d) => {
+    const u = String(d.data()?.username || '').trim().toLowerCase();
+    if (u.includes('@')) emails.add(u);
+  });
+  stuSnap.forEach((s) => {
+    const u = String(s.data()?.loginId || '').trim().toLowerCase();
+    if (u.includes('@')) emails.add(u);
+  });
+  const emailList = Array.from(emails);
+  // Batch lookup (up to 100 emails/RPC) + parallel updates so large schools never time out
+  for (let i = 0; i < emailList.length; i += 100) {
+    const chunk = emailList.slice(i, i + 100);
+    try {
+      const lookup = await fbAuth.getUsers(chunk.map((email) => ({ email })));
+      const targets = lookup.users.filter((uRec) => {
+        const claims = (uRec.customClaims || {}) as Partial<CustomClaims>;
+        return claims.orgSlug === slug && claims.role !== 'super_admin';
+      });
+      for (let j = 0; j < targets.length; j += 20) {
+        await Promise.all(
+          targets.slice(j, j + 20).map(async (uRec) => {
+            await fbAuth.updateUser(uRec.uid, { disabled }).catch(() => {});
+            if (disabled) {
+              await fbAuth.revokeRefreshTokens(uRec.uid).catch(() => {});
+            }
+          })
+        );
+      }
+    } catch {
+      // ignore batch lookup failures for missing users
+    }
   }
 }
 
@@ -127,16 +238,30 @@ async function parseJsonBody(req: VercelReq): Promise<Record<string, unknown>> {
     return JSON.parse(req.body) as Record<string, unknown>;
   }
   const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  const MAX_BODY_BYTES = 128 * 1024; // 128 KB cap against payload DoS
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      throw new Error('Request payload too large.');
+    }
+    chunks.push(buf);
   }
   const text = Buffer.concat(chunks).toString('utf8');
   return text ? (JSON.parse(text) as Record<string, unknown>) : {};
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const clientIp = getClientIp(req);
+  if (!checkRateLimit(`ip:${clientIp}`, 120, 60_000)) {
+    return res.status(429).json({ error: 'Too many requests. Please slow down.' });
   }
 
   try {
@@ -149,7 +274,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
   const db = getFirestore();
 
-  // LEG-06: Optional AIS-140 Hardware GPS Telemetry Ingestion Webhook
+  // SEC-05: AIS-140 Hardware GPS Telemetry Ingestion Webhook (mandatory timestamp, monotonic check, rate limit, server-side overspeed alert)
   const telemetryKey = String(req.headers['x-telemetry-key'] || '').trim();
   if (telemetryKey) {
     try {
@@ -163,11 +288,17 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       } catch {
         return res.status(400).json({ error: 'Invalid JSON telemetry payload.' });
       }
-      if (payload.timestamp !== undefined) {
-        const ts = Number(payload.timestamp);
-        if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 5 * 60 * 1000) {
-          return res.status(400).json({ error: 'Stale or invalid telemetry timestamp.' });
-        }
+      const ts = Number(payload.timestamp);
+      const nowMs = Date.now();
+      if (
+        payload.timestamp === undefined ||
+        !Number.isFinite(ts) ||
+        nowMs - ts > 2 * 60 * 1000 ||
+        ts - nowMs > 60 * 1000
+      ) {
+        return res.status(400).json({
+          error: 'Valid recent timestamp (within last 2 minutes) is required.',
+        });
       }
       const orgSlug = sanitizeSlug(String(payload.orgSlug || ''));
       const busId = String(payload.busId || '').trim();
@@ -186,23 +317,65 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ) {
         return res.status(400).json({ error: 'Valid orgSlug, busId, lat, and lng are required.' });
       }
+      if (!checkRateLimit(`ais140:${orgSlug}:${busId}`, 15, 60_000)) {
+        return res.status(429).json({ error: 'Bus telemetry rate limit exceeded.' });
+      }
+      const orgSnap = await db.collection('organizations').doc(orgSlug).get();
+      if (!orgSnap.exists || orgSnap.data()?.status !== 'active') {
+        return res.status(403).json({ error: 'School portal is not active.' });
+      }
       const busRef = db.collection('tenants').doc(orgSlug).collection('buses').doc(busId);
       const busSnap = await busRef.get();
       if (!busSnap.exists) {
         return res.status(404).json({ error: 'Bus not found.' });
       }
+      const busData = busSnap.data() as {
+        busNumber?: string;
+        liveLocation?: { updatedAt?: number };
+      };
+      const prevTs = busData.liveLocation?.updatedAt;
+      if (typeof prevTs === 'number' && ts <= prevTs) {
+        return res.status(409).json({ error: 'Out-of-order or replayed telemetry timestamp.' });
+      }
+      const clampedSpeed =
+        speedKmh !== undefined && Number.isFinite(speedKmh)
+          ? Math.max(0, Math.min(130, Math.round(speedKmh)))
+          : undefined;
       await busRef.update({
         liveLocation: {
           lat: Number(lat.toFixed(6)),
           lng: Number(lng.toFixed(6)),
-          updatedAt: Date.now(),
-          ...(speedKmh !== undefined && Number.isFinite(speedKmh)
-            ? { speedKmh: Math.max(0, Math.min(130, Math.round(speedKmh))) }
-            : {}),
+          updatedAt: ts,
+          ...(clampedSpeed !== undefined ? { speedKmh: clampedSpeed } : {}),
           gpsActive: true,
           source: 'ais140_hardware',
         },
       });
+
+      // Server-side overspeed alert (>40 km/h) for hardware telemetry
+      if (clampedSpeed !== undefined && clampedSpeed > AIS140_OVERSPEED_KMH) {
+        const cooldownKey = `${orgSlug}:${busId}`;
+        const lastAlertAt = ais140OverspeedCooldown.get(cooldownKey) || 0;
+        if (nowMs - lastAlertAt >= AIS140_ALERT_COOLDOWN_MS) {
+          ais140OverspeedCooldown.set(cooldownKey, nowMs);
+          const alertId = `alt-ais-speed-${busId}-${nowMs}`;
+          await db
+            .collection('tenants')
+            .doc(orgSlug)
+            .collection('alerts')
+            .doc(alertId)
+            .set({
+              id: alertId,
+              busId,
+              type: 'overspeed',
+              message: `AIS-140 Overspeed: ${busData.busNumber || busId} recorded ${clampedSpeed} km/h (limit ${AIS140_OVERSPEED_KMH} km/h).`,
+              createdAt: nowMs,
+              ttlExpiresAt: new Date(nowMs + THIRTY_DAYS_MS),
+              resolved: false,
+            });
+        }
+      }
+
       return res.status(200).json({ ok: true, orgSlug, busId, source: 'ais140_hardware' });
     } catch (err) {
       return res.status(500).json({
@@ -226,11 +399,17 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return res.status(401).json({ error: 'Invalid or expired authentication token.' });
   }
 
+  if (!checkRateLimit(`uid:${decoded.uid}`, 60, 60_000)) {
+    return res.status(429).json({ error: 'User rate limit exceeded. Please wait a minute.' });
+  }
+
   let body: Record<string, unknown>;
   try {
     body = await parseJsonBody(req);
-  } catch {
-    return res.status(400).json({ error: 'Invalid JSON request body.' });
+  } catch (err) {
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Invalid JSON request body.',
+    });
   }
 
   const action = String(body.action || '');
@@ -276,9 +455,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       const adminEmail = String(body.adminEmail || '').trim().toLowerCase();
       const adminPassword = String(body.adminPassword || '');
 
-      if (!orgName || slug.length < 2 || !adminEmail || adminPassword.length < 8) {
+      if (!orgName || slug.length < 2 || !adminEmail || !isStrongEnoughPassword(adminPassword)) {
         return res.status(400).json({
-          error: 'orgName, valid slug, adminEmail, and adminPassword (min 8 chars) are required.',
+          error:
+            'orgName, valid slug, adminEmail, and a non-common adminPassword (min 8 chars) are required.',
         });
       }
 
@@ -386,39 +566,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         : {
             id: `org-${slug}`,
             name: String(body.orgName || slug).trim(),
-            adminEmail: String(body.adminEmail || `admin@${slug}.com`).trim().toLowerCase(),
+            adminEmail: String(body.adminEmail || `admin.${slug}@${DEFAULT_EMAIL_DOMAIN}`)
+              .trim()
+              .toLowerCase(),
           };
 
       if (subAction === 'delete') {
-        if (orgData.adminUid) {
-          await fbAuth.updateUser(orgData.adminUid, { disabled: true }).catch(() => {});
-          await fbAuth.revokeRefreshTokens(orgData.adminUid).catch(() => {});
-        }
-        // Disable all drivers & students belonging to this school tenant
-        const [drvSnap, stuSnap] = await Promise.all([
-          db.collection('tenants').doc(slug).collection('drivers').get(),
-          db.collection('tenants').doc(slug).collection('students').get(),
-        ]);
-        const emailsToRevoke = new Set<string>();
-        drvSnap.forEach((d) => {
-          const u = String(d.data()?.username || '').trim().toLowerCase();
-          if (u.includes('@')) emailsToRevoke.add(u);
-        });
-        stuSnap.forEach((s) => {
-          const u = String(s.data()?.loginId || '').trim().toLowerCase();
-          if (u.includes('@')) emailsToRevoke.add(u);
-        });
-        for (const em of emailsToRevoke) {
-          try {
-            const uRec = await fbAuth.getUserByEmail(em);
-            if ((uRec.customClaims as Partial<CustomClaims> | undefined)?.orgSlug === slug) {
-              await fbAuth.updateUser(uRec.uid, { disabled: true });
-              await fbAuth.revokeRefreshTokens(uRec.uid);
-            }
-          } catch {
-            // ignore missing auth users
-          }
-        }
+        await setTenantUsersDisabled(db, fbAuth, slug, orgData.adminUid, true);
         for (const sub of TENANT_SUBCOLLECTIONS) {
           await deleteCollectionInBatches(db, `tenants/${slug}/${sub}`);
         }
@@ -431,14 +585,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       }
 
       const nextStatus = subAction === 'suspend' ? 'suspended' : 'active';
-      if (orgData.adminUid) {
-        await fbAuth
-          .updateUser(orgData.adminUid, { disabled: nextStatus === 'suspended' })
-          .catch(() => {});
-        if (nextStatus === 'suspended') {
-          await fbAuth.revokeRefreshTokens(orgData.adminUid).catch(() => {});
-        }
-      }
+      // SEC-03: Disable & revoke ALL tenant accounts (admin + drivers + parents) on suspend
+      await setTenantUsersDisabled(
+        db,
+        fbAuth,
+        slug,
+        orgData.adminUid,
+        nextStatus === 'suspended'
+      );
+
       const batch = db.batch();
       if (snap.exists) {
         batch.update(orgRef, { status: nextStatus });
@@ -447,7 +602,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           id: orgData.id || `org-${slug}`,
           slug,
           name: orgData.name || slug,
-          adminEmail: orgData.adminEmail || `admin@${slug}.com`,
+          adminEmail: orgData.adminEmail || `admin.${slug}@${DEFAULT_EMAIL_DOMAIN}`,
           status: nextStatus,
           createdAt: Date.now(),
         });
@@ -479,8 +634,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       }
       const slug = sanitizeSlug(String(body.slug || ''));
       const newPassword = String(body.newPassword || '');
-      if (!slug || newPassword.length < 8) {
-        return res.status(400).json({ error: 'Valid slug and newPassword (min 8 chars) required.' });
+      if (!slug || !isStrongEnoughPassword(newPassword)) {
+        return res.status(400).json({
+          error: 'Valid slug and non-common newPassword (min 8 chars) required.',
+        });
       }
       const snap = await db.collection('organizations').doc(slug).get();
       if (!snap.exists) {
@@ -518,14 +675,23 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       }
       const targetRole = String(body.role || '') as 'driver' | 'student';
       const email = String(body.email || '').trim().toLowerCase();
-      const displayName = String(body.name || '').trim();
+      const displayName = String(body.name || '').trim().slice(0, 120);
       const password = body.password ? String(body.password) : undefined;
-      const busId = body.busId ? String(body.busId) : undefined;
-      const entityId = String(body.entityId || '').trim();
+      const busId = body.busId ? String(body.busId).trim().slice(0, 80) : undefined;
+      const entityId = String(body.entityId || '').trim().slice(0, 80);
       const active = body.active !== false;
 
-      if (!['driver', 'student'].includes(targetRole) || !email || !entityId) {
-        return res.status(400).json({ error: 'role (driver|student), email, and entityId required.' });
+      if (
+        !['driver', 'student'].includes(targetRole) ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+        !entityId
+      ) {
+        return res.status(400).json({ error: 'role (driver|student), valid email, and entityId required.' });
+      }
+      if (password !== undefined && password.length > 0 && !isStrongEnoughPassword(password)) {
+        return res.status(400).json({
+          error: 'Password must be at least 8 characters and not a common weak password.',
+        });
       }
 
       let userRecord: UserRecord;
@@ -535,17 +701,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         const existingClaims = (userRecord.customClaims || {}) as Partial<CustomClaims>;
         if (
           existingClaims.role === 'super_admin' ||
+          existingClaims.role === 'admin' ||
           (existingClaims.orgSlug && existingClaims.orgSlug !== orgSlug)
         ) {
           return res.status(403).json({
-            error: 'Cannot overwrite a user belonging to another school or Super Admin.',
+            error: 'Cannot overwrite a School Admin, Super Admin, or user from another school.',
           });
         }
         const updatePayload: UpdateRequest = {
           displayName: displayName || userRecord.displayName,
           disabled: !active,
         };
-        if (password && password.length >= 6) {
+        if (password && isStrongEnoughPassword(password)) {
           updatePayload.password = password;
           passwordChanged = true;
         }
@@ -554,8 +721,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         if ((err as { code?: string })?.code !== 'auth/user-not-found') {
           throw err;
         }
-        if (!password || password.length < 6) {
-          return res.status(400).json({ error: 'Initial password (min 6 chars) required.' });
+        if (!password || !isStrongEnoughPassword(password)) {
+          return res.status(400).json({
+            error: 'Initial password (min 8 chars, non-common) required.',
+          });
         }
         userRecord = await fbAuth.createUser({
           email,
@@ -569,7 +738,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       if (targetRole === 'driver') {
         claims = { role: 'driver', orgSlug, driverId: entityId, ...(busId ? { busId } : {}) };
       } else {
-        // Multi-child support: collect all studentIds & busIds sharing this verified loginId
+        // Multi-child support: collect all studentIds & busIds sharing this verified loginId (max 10 per family)
         const stuSnap = await db
           .collection('tenants')
           .doc(orgSlug)
@@ -583,8 +752,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           const bId = docSnap.data()?.busId;
           if (typeof bId === 'string' && bId) busIdsSet.add(bId);
         });
-        const studentIds = Array.from(studentIdsSet);
-        const busIds = Array.from(busIdsSet);
+        const studentIds = Array.from(studentIdsSet).slice(0, 10);
+        const busIds = Array.from(busIdsSet).slice(0, 10);
         claims = {
           role: 'student',
           orgSlug,
@@ -655,14 +824,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
             const bId = docSnap.data()?.busId;
             if (typeof bId === 'string' && bId) busIdsSet.add(bId);
           });
-          const busIds = Array.from(busIdsSet);
+          const limitedStudentIds = studentIds.slice(0, 10);
+          const limitedBusIds = Array.from(busIdsSet).slice(0, 10);
           const nextClaims: CustomClaims = {
             role: 'student',
             orgSlug,
-            studentId: studentIds[0] || existingClaims.studentId,
-            studentIds,
-            ...(busIds[0] ? { busId: busIds[0] } : {}),
-            ...(busIds.length > 0 ? { busIds } : {}),
+            studentId: limitedStudentIds[0] || existingClaims.studentId,
+            studentIds: limitedStudentIds,
+            ...(limitedBusIds[0] ? { busId: limitedBusIds[0] } : {}),
+            ...(limitedBusIds.length > 0 ? { busIds: limitedBusIds } : {}),
           };
           await fbAuth.setCustomUserClaims(userRecord.uid, nextClaims);
         }
@@ -697,14 +867,14 @@ export default async function handler(req: VercelReq, res: VercelRes) {
             .get();
           if (!remaining.empty) {
             keptForSibling = true;
-            const studentIds = remaining.docs.map((d) => d.id);
+            const studentIds = remaining.docs.map((d) => d.id).slice(0, 10);
             const busIds = Array.from(
               new Set(
                 remaining.docs
                   .map((d) => d.data()?.busId)
                   .filter((b): b is string => typeof b === 'string' && b.length > 0)
               )
-            );
+            ).slice(0, 10);
             await fbAuth.setCustomUserClaims(userRecord.uid, {
               role: 'student',
               orgSlug,
@@ -806,10 +976,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           createdAt: FieldValue.serverTimestamp(),
         });
 
-      const webhookUrl = process.env.SOS_WEBHOOK_URL || '';
-      const webhookSecret = process.env.SOS_WEBHOOK_SECRET || '';
+      const webhookUrl = (process.env.SOS_WEBHOOK_URL || '').trim();
+      const webhookSecret = (process.env.SOS_WEBHOOK_SECRET || '').trim();
       let webhookSent = false;
-      if (webhookUrl) {
+      // SEC-09: Enforce HTTPS before dispatching SOS details externally
+      if (webhookUrl && webhookUrl.startsWith('https://')) {
         try {
           const payloadStr = JSON.stringify({
             event: 'SCHOOL_BUS_SOS',

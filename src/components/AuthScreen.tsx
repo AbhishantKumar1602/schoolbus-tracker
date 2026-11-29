@@ -4,16 +4,20 @@ import { LegalFooterLinks } from './LegalModal';
 import { useTransport } from '../services/realtimeStore';
 
 export const AuthScreen: React.FC = () => {
-  const { isRootPortal, unknownSchoolSlug, activeOrg, loginPortal } = useTransport();
+  const { isRootPortal, unknownSchoolSlug, activeOrg, loginPortal, requestPasswordReset } =
+    useTransport();
 
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     setLoading(true);
     try {
       await loginPortal(loginId, password);
@@ -21,6 +25,30 @@ export const AuthScreen: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Sign in failed.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setError('');
+    setNotice('');
+    const cleanEmail = loginId.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError('Enter your registered email User ID above first, then tap Forgot Password.');
+      return;
+    }
+    setResetting(true);
+    try {
+      await requestPasswordReset(cleanEmail);
+      setNotice(
+        'If an account exists for that email, a password reset link has been sent. Otherwise, ask your School Admin to reset your password.'
+      );
+    } catch {
+      // Do not reveal account existence on reset requests
+      setNotice(
+        'If an account exists for that email, a password reset link has been sent. Otherwise, ask your School Admin to reset your password.'
+      );
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -74,10 +102,11 @@ export const AuthScreen: React.FC = () => {
               <div className="relative">
                 <Mail className="h-4 w-4 text-slate-500 absolute left-3.5 top-3.5" />
                 <input
-                  type="text"
+                  type="email"
+                  autoComplete="username"
                   value={loginId}
                   onChange={(e) => setLoginId(e.target.value)}
-                  placeholder={isSchoolPortal ? `user@${activeOrg!.slug}.com` : 'admin@admin.com'}
+                  placeholder={isSchoolPortal ? 'name@yourschool.org' : 'admin@yourdomain.org'}
                   className="w-full bg-slate-50 border border-slate-200 focus:border-blue-500 focus:bg-white rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-500 outline-none transition"
                   required
                 />
@@ -85,11 +114,22 @@ export const AuthScreen: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700">Password</label>
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={resetting}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-700 disabled:opacity-50"
+                >
+                  {resetting ? 'Sending...' : 'Forgot password?'}
+                </button>
+              </div>
               <div className="relative">
                 <Lock className="h-4 w-4 text-slate-500 absolute left-3.5 top-3.5" />
                 <input
                   type="password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -102,6 +142,12 @@ export const AuthScreen: React.FC = () => {
             {error && (
               <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
                 {error}
+              </div>
+            )}
+
+            {notice && (
+              <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5">
+                {notice}
               </div>
             )}
 
