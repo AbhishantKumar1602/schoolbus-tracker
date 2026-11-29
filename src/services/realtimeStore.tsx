@@ -118,7 +118,7 @@ interface TransportContextValue {
   updateSchool: (school: SchoolConfig) => Promise<void>;
   saveLevel: (level: TransportLevel) => Promise<void>;
   deleteLevel: (id: string) => Promise<void>;
-  saveDriver: (driver: Driver, portalPassword?: string) => Promise<void>;
+  saveDriver: (driver: Driver, portalPassword?: string) => Promise<{ ok: boolean; error?: string }>;
   deleteDriver: (id: string) => Promise<{ ok: boolean; error?: string }>;
   saveBus: (bus: Bus) => Promise<{ ok: boolean; error?: string }>;
   deleteBus: (id: string) => Promise<{ ok: boolean; error?: string }>;
@@ -194,7 +194,7 @@ function loadOrganizations(): Organization[] {
         return parsed.map((o) => ({
           ...o,
           status: o.status || 'active',
-          adminEmail: o.adminEmail || `admin@${o.slug}.com`,
+          adminEmail: o.adminEmail || `admin.${o.slug}@schoolbus.internal`,
           adminName: o.adminName || `${o.name} Admin`,
         }));
       }
@@ -413,7 +413,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             .map((o) => ({
               ...o,
               status: o.status || 'active',
-              adminEmail: o.adminEmail || `admin@${o.slug}.com`,
+              adminEmail: o.adminEmail || `admin.${o.slug}@schoolbus.internal`,
               adminName: o.adminName || `${o.name} Admin`,
             }))
             .sort((a, b) => a.createdAt - b.createdAt);
@@ -433,7 +433,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const normalized: Organization = {
             ...o,
             status: o.status || 'active',
-            adminEmail: o.adminEmail || `admin@${o.slug}.com`,
+            adminEmail: o.adminEmail || `admin.${o.slug}@schoolbus.internal`,
             adminName: o.adminName || `${o.name} Admin`,
           };
           setOrganizations((prev) => {
@@ -1421,7 +1421,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     persistLocal(currentLocalPayload({ levels: next }));
   };
 
-  const saveDriver = async (driver: Driver, portalPassword?: string) => {
+  const saveDriver = async (
+    driver: Driver,
+    portalPassword?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (isFirebaseConfigured && db) {
       const licenseExpiryTs = driver.licenseExpiry
         ? Timestamp.fromDate(new Date(`${driver.licenseExpiry}T23:59:59`))
@@ -1434,22 +1437,30 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         assignedBusId: driver.assignedBusId || null,
       });
       if (auth?.currentUser && driver.username?.includes('@')) {
-        await callAdminApi('provisionSchoolUser', {
-          orgSlug: activeOrgSlug,
-          role: 'driver',
-          email: driver.username,
-          name: driver.name,
-          ...(portalPassword ? { password: portalPassword } : {}),
-          busId: driver.assignedBusId,
-          entityId: driver.id,
-          active: driver.active,
-        }).catch(() => {});
+        try {
+          await callAdminApi('provisionSchoolUser', {
+            orgSlug: activeOrgSlug,
+            role: 'driver',
+            email: driver.username,
+            name: driver.name,
+            ...(portalPassword ? { password: portalPassword } : {}),
+            busId: driver.assignedBusId,
+            entityId: driver.id,
+            active: driver.active,
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            error: `Driver saved, but portal login setup failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+          };
+        }
       }
-      return;
+      return { ok: true };
     }
     const next = upsertLocal(drivers, driver);
     setDrivers(next);
     persistLocal(currentLocalPayload({ drivers: next }));
+    return { ok: true };
   };
 
   const deleteDriver = async (id: string): Promise<{ ok: boolean; error?: string }> => {
@@ -1672,16 +1683,23 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
       }
       if (auth?.currentUser && student.loginId?.includes('@')) {
-        await callAdminApi('provisionSchoolUser', {
-          orgSlug: activeOrgSlug,
-          role: 'student',
-          email: student.loginId,
-          name: student.name,
-          ...(portalPassword ? { password: portalPassword } : {}),
-          busId: student.busId,
-          entityId: student.id,
-          active: true,
-        }).catch(() => {});
+        try {
+          await callAdminApi('provisionSchoolUser', {
+            orgSlug: activeOrgSlug,
+            role: 'student',
+            email: student.loginId,
+            name: student.name,
+            ...(portalPassword ? { password: portalPassword } : {}),
+            busId: student.busId,
+            entityId: student.id,
+            active: true,
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            error: `Student saved, but portal login setup failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+          };
+        }
       }
       return { ok: true };
     }

@@ -776,18 +776,20 @@ export const StudentsPage: React.FC = () => {
                   type="text"
                   value={editing.loginId || ''}
                   onChange={(e) => setEditing({ ...editing, loginId: e.target.value })}
-                  placeholder={`student@${activeOrg.slug}.com`}
+                  placeholder="parent@example.com"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Set / Reset Password</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Set / Reset Password (min 8)
+                </label>
                 <input
                   type="password"
-                  minLength={6}
+                  minLength={8}
                   value={portalPassword}
                   onChange={(e) => setPortalPassword(e.target.value)}
-                  placeholder="Leave blank to keep existing"
+                  placeholder="Min 8 chars (blank = keep)"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
                 />
               </div>

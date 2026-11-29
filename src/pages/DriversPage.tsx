@@ -41,6 +41,7 @@ export const DriversPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setDriverError('');
     if (!editing?.name || !editing.phone) return;
     const firstWord =
       editing.name
@@ -52,7 +53,7 @@ export const DriversPage: React.FC = () => {
       .replace(/[^a-z0-9]/g, '')
       .slice(-4);
     const fallbackLogin = `${firstWord}.${idSuffix}@${activeOrg.slug}.portal.invalid`;
-    await saveDriver(
+    const res = await saveDriver(
       {
         id: editing.id || `drv-${Date.now()}`,
         name: editing.name.trim(),
@@ -73,6 +74,10 @@ export const DriversPage: React.FC = () => {
       },
       portalPassword.trim() || undefined
     );
+    if (!res.ok) {
+      setDriverError(res.error || 'Could not save driver.');
+      return;
+    }
     setPortalPassword('');
     setEditing(null);
   };
@@ -419,24 +424,30 @@ export const DriversPage: React.FC = () => {
                   type="text"
                   value={editing.username || ''}
                   onChange={(e) => setEditing({ ...editing, username: e.target.value })}
-                  placeholder={`driver@${activeOrg.slug}.com`}
+                  placeholder="driver@yourschool.org"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Set / Reset Password
+                  Set / Reset Password (min 8)
                 </label>
                 <input
                   type="password"
-                  minLength={6}
+                  minLength={8}
                   value={portalPassword}
                   onChange={(e) => setPortalPassword(e.target.value)}
-                  placeholder="Leave blank to keep existing"
+                  placeholder="Min 8 chars (blank = keep)"
                   className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
                 />
               </div>
             </div>
+
+            {driverError && (
+              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                {driverError}
+              </div>
+            )}
 
             <div className="flex gap-2 pt-2">
               <button
