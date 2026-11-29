@@ -190,7 +190,7 @@ function loadOrganizations(): Organization[] {
     const raw = localStorage.getItem(ORGS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Organization[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed) && (isFirebaseConfigured || parsed.length > 0)) {
         return parsed.map((o) => ({
           ...o,
           status: o.status || 'active',
@@ -201,6 +201,9 @@ function loadOrganizations(): Organization[] {
     }
   } catch {
     // ignore
+  }
+  if (isFirebaseConfigured) {
+    return [];
   }
   const initial = [DEFAULT_ORG];
   localStorage.setItem(ORGS_STORAGE_KEY, JSON.stringify(initial));
@@ -395,7 +398,6 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const firestore = db;
 
     const applyCloudOrgs = (list: Organization[]) => {
-      if (list.length === 0) return;
       localStorage.setItem(ORGS_STORAGE_KEY, JSON.stringify(list));
       setOrganizations(list);
       const r = parsePortalRoute(list);
@@ -1173,6 +1175,9 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (isFirebaseConfigured) {
       if (!auth?.currentUser) throw new Error('Super Admin authentication required.');
       await callAdminApi('manageSchoolStatus', { slug: clean, subAction: 'delete' });
+      const nextOrgs = organizations.filter((o) => o.slug !== clean);
+      localStorage.setItem(ORGS_STORAGE_KEY, JSON.stringify(nextOrgs));
+      setOrganizations(nextOrgs);
       return;
     }
     const nextOrgs = organizations.filter((o) => o.slug !== clean);
