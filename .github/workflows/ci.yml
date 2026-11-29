@@ -1,0 +1,32 @@
+name: CI — Typecheck, Test, Build & Audit
+
+on:
+  push:
+    branches: [main, staging, dev]
+  pull_request:
+    branches: [main, staging]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Vitest unit & UAT logic tests
+        run: npm test
+
+      - name: Typecheck & production build
+        run: npm run build
+
+      - name: Production dependency CVE audit (High/Critical gate)
+        run: npm audit --omit=dev --audit-level=high

@@ -1,0 +1,207 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------
+    // Auth & Custom Claim Helpers (Set ONLY by Server Cloud Functions)
+    // Claims shape: { role: 'super_admin'|'admin'|'driver'|'student',
+    //                 orgSlug: string|null, busId?: string,
+    //                 driverId?: string, studentId?: string }
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function role() {
+      return request.auth.token.role;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && role() == 'super_admin';
+    }
+
+    function isSchoolAdmin(slug) {
+      return isSignedIn()
+        && role() == 'admin'
+        && request.auth.token.orgSlug == slug;
+    }
+
+    function isDriver(slug) {
+      return isSignedIn()
+        && role() == 'driver'
+        && request.auth.token.orgSlug == slug;
+    }
+
+    function isStudent(slug) {
+      return isSignedIn()
+        && role() == 'student'
+        && request.auth.token.orgSlug == slug;
+    }
+
+    function isSchoolMember(slug) {
+      return isSchoolAdmin(slug) || isDriver(slug) || isStudent(slug);
+    }
+
+    // ------------------------------------------------------------------
+    // Public Portal Lookup (Minimal non-PII metadata: { id, slug, name, status })
+    // Needed by /<schoolslug> login screen before authentication.
+    // ------------------------------------------------------------------
+    match /orgPublic/{slug} {
+      allow read: if true;
+      allow write: if false; // Written ONLY by Cloud Functions (Admin SDK)
+    }
+
+    // ------------------------------------------------------------------
+    // Super Admin Organization Registry
+    // Super Admin can read registry; School Admin can read own org doc.
+    // All mutations go through validated Cloud Functions.
+    // ------------------------------------------------------------------
+    match /organizations/{slug} {
+      allow read: if isSuperAdmin() || isSchoolAdmin(slug);
+      allow write: if false; // Written ONLY by Cloud Functions (Admin SDK)
+    }
+
+    // ------------------------------------------------------------------
+    // Strictly Isolated Per-School Tenant Data: tenants/{slug}/...
+    // NOTE: Super Admin is EXPLICITLY DENIED from all child school data.
+    // ------------------------------------------------------------------
+    match /tenants/{slug} {
+      // School campus configuration (name, address, campus coordinates, shift windows)
+      match /school/{docId} {
+        allow read: if isSchoolMember(slug);
+        allow write: if isSchoolAdmin(slug);
+      }
+
+      // Transport levels & routes
+      match /transportLevels/{levelId} {
+        allow read: if isSchoolMember(slug);
+        allow write: if isSchoolAdmin(slug);
+      }
+
+      match /routes/{routeId} {
+        allow read: if isSchoolMember(slug);
+        allow write: if isSchoolAdmin(slug);
+      }
+
+      // Buses — CORE RULE ENFORCED ON SERVER:
+      // - School Admin: full read/write
+      // - Driver: read & update ONLY assigned bus (liveLocation & status only)
+      // - Student/Parent: read ONLY assigned bus AND ONLY while status == 'running'
+      match /buses/{busId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isDriver(slug) && request.auth.token.busId == busId)
+          || (isStudent(slug)
+              && (request.auth.token.busId == busId || resource.data.id == request.auth.token.busId)
+              && resource.data.status == 'running');
+
+        allow create, delete: if isSchoolAdmin(slug);
+
+        allow update: if isSchoolAdmin(slug)
+          || (isDriver(slug)
+              && request.auth.token.busId == busId
+              && request.resource.data.diff(resource.data).affectedKeys()
+                   .hasOnly(['liveLocation', 'status'])
+              && (!('liveLocation' in request.resource.data)
+                  || (request.resource.data.liveLocation.lat is number
+                      && request.resource.data.liveLocation.lng is number
+                      && request.resource.data.liveLocation.lat >= -90
+                      && request.resource.data.liveLocation.lat <= 90
+                      && request.resource.data.liveLocation.lng >= -180
+                      && request.resource.data.liveLocation.lng <= 180
+                      && (!('speedKmh' in request.resource.data.liveLocation)
+                          || request.resource.data.liveLocation.speedKmh == null
+                          || (request.resource.data.liveLocation.speedKmh is number
+                              && request.resource.data.liveLocation.speedKmh >= 0
+                              && request.resource.data.liveLocation.speedKmh <= 130)))));
+      }
+
+      // Drivers (Full profile including license & address — NEVER readable by Parents/Students)
+      match /drivers/{driverId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isDriver(slug) && request.auth.token.driverId == driverId);
+        allow write: if isSchoolAdmin(slug);
+      }
+
+      // Sanitized Driver Contact (name, phone, assignedBusId only — zero license/address PII)
+      match /driverPublic/{driverId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isDriver(slug) && request.auth.token.driverId == driverId)
+          || (isStudent(slug) && resource.data.assignedBusId == request.auth.token.busId);
+        allow write: if isSchoolAdmin(slug);
+      }
+
+      // Students — Zero cross-child IDOR:
+      // - School Admin: full read/write
+      // - Driver: read ONLY students assigned to driver's bus
+      // - Student/Parent: read ONLY own child's record; may update ONLY parentalConsent
+      match /students/{studentId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
+          || (isStudent(slug) && request.auth.token.studentId == studentId);
+        allow create, delete: if isSchoolAdmin(slug);
+        allow update: if isSchoolAdmin(slug)
+          || (isStudent(slug)
+              && request.auth.token.studentId == studentId
+              && request.resource.data.diff(resource.data).affectedKeys()
+                   .hasOnly(['parentalConsent']));
+      }
+
+      // Trips & Attendance
+      match /trips/{tripId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
+          || (isStudent(slug) && resource.data.busId == request.auth.token.busId);
+
+        allow create: if isSchoolAdmin(slug)
+          || (isDriver(slug) && request.resource.data.busId == request.auth.token.busId);
+
+        allow update: if isSchoolAdmin(slug)
+          || (isDriver(slug)
+              && resource.data.busId == request.auth.token.busId
+              && request.resource.data.busId == request.auth.token.busId)
+          || (isStudent(slug)
+              && resource.data.busId == request.auth.token.busId
+              && resource.data.status == 'running'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attendance']));
+
+        allow delete: if isSchoolAdmin(slug);
+      }
+
+      // Pickup / Profile Change Requests
+      match /pickupRequests/{reqId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isStudent(slug) && resource.data.studentId == request.auth.token.studentId);
+
+        allow create: if isSchoolAdmin(slug)
+          || (isStudent(slug)
+              && request.resource.data.studentId == request.auth.token.studentId
+              && request.resource.data.status == 'pending');
+
+        allow update, delete: if isSchoolAdmin(slug);
+      }
+
+      // Alerts (SOS / Breakdown / Delay)
+      match /alerts/{alertId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
+          || (isStudent(slug) && resource.data.busId == request.auth.token.busId);
+
+        allow create: if isSchoolAdmin(slug)
+          || (isDriver(slug) && request.resource.data.busId == request.auth.token.busId);
+
+        allow update, delete: if isSchoolAdmin(slug);
+      }
+
+      // Admin Audit Logs (append-only via Cloud Functions)
+      match /auditLogs/{logId} {
+        allow read: if isSchoolAdmin(slug);
+        allow write: if false;
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,418 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  Copy,
+  Edit2,
+  KeyRound,
+  Phone,
+  Plus,
+  Power,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
+import { useTransport } from '../services/realtimeStore';
+import type { Driver } from '../types/models';
+
+export const DriversPage: React.FC = () => {
+  const { drivers, buses, activeOrg, saveDriver, deleteDriver } = useTransport();
+  const [editing, setEditing] = useState<Partial<Driver> | null>(null);
+  const [portalPassword, setPortalPassword] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [driverError, setDriverError] = useState('');
+
+  const openNew = () => {
+    setPortalPassword('');
+    setEditing({
+      id: `drv-${Date.now()}`,
+      name: '',
+      phone: '',
+      licenseNumber: '',
+      licenseExpiry: '',
+      address: '',
+      emergencyContact: '',
+      loginMethod: 'username_password',
+      username: '',
+      active: true,
+    });
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing?.name || !editing.phone) return;
+    const firstWord = editing.name.trim().toLowerCase().split(/\s+/)[0] || 'driver';
+    const fallbackLogin = `${firstWord}@${activeOrg.slug}.com`;
+    await saveDriver(
+      {
+        id: editing.id || `drv-${Date.now()}`,
+        name: editing.name.trim(),
+        phone: editing.phone.trim(),
+        licenseNumber: editing.licenseNumber?.trim() || '',
+        licenseExpiry: editing.licenseExpiry || '',
+        address: editing.address?.trim() || '',
+        emergencyContact: editing.emergencyContact?.trim() || '',
+        loginMethod: 'username_password',
+        username: editing.username?.trim() || fallbackLogin,
+        active: editing.active ?? true,
+        assignedBusId: editing.assignedBusId,
+        policeVerificationStatus: editing.policeVerificationStatus || 'pending',
+        policeVerificationRef: editing.policeVerificationRef?.trim() || undefined,
+        badgeNumber: editing.badgeNumber?.trim() || undefined,
+      },
+      portalPassword.trim() || undefined
+    );
+    setPortalPassword('');
+    setEditing(null);
+  };
+
+  const toggleActive = async (driver: Driver) => {
+    await saveDriver({ ...driver, active: !driver.active });
+  };
+
+  const copyDriverCreds = (driver: Driver) => {
+    const portalUrl = `${window.location.origin}/${activeOrg.slug}`;
+    const text = `Portal URL: ${portalUrl}\nUser ID: ${driver.username || driver.phone}`;
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(driver.id);
+    window.setTimeout(() => setCopiedId(null), 2500);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Drivers</h2>
+          <p className="text-xs text-slate-500">
+            Admin-managed driver accounts, portal credentials & licenses
+          </p>
+        </div>
+        <button
+          onClick={openNew}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm"
+        >
+          <Plus className="h-4 w-4" />
+          Add Driver
+        </button>
+      </div>
+
+      {driverError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium px-3.5 py-2.5 rounded-xl">
+          {driverError}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {drivers.map((driver) => {
+          const bus = buses.find((b) => b.driverId === driver.id);
+          return (
+            <div
+              key={driver.id}
+              className={`bg-white border rounded-2xl p-4 shadow-sm space-y-3 ${
+                driver.active ? 'border-slate-200' : 'border-slate-200 opacity-65'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      driver.active
+                        ? 'bg-blue-100 text-blue-700'
+                        : 'bg-slate-200 text-slate-500'
+                    }`}
+                  >
+                    <UserCheck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900">{driver.name}</span>
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                          driver.active
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {driver.active ? 'Active' : 'Inactive'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5">
+                      <Phone className="h-3 w-3" />
+                      <span>{driver.phone}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => toggleActive(driver)}
+                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                    title={driver.active ? 'Deactivate' : 'Activate'}
+                  >
+                    <Power className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      setPortalPassword('');
+                      setEditing(driver);
+                    }}
+                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                  >
+                    <Edit2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={async () => {
+                      setDriverError('');
+                      const res = await deleteDriver(driver.id);
+                      if (!res.ok) setDriverError(res.error || 'Could not delete driver.');
+                    }}
+                    className="p-2 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-xl p-2.5">
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase">License</span>
+                  <span className="font-mono text-slate-800">{driver.licenseNumber || 'N/A'}</span>
+                  {driver.licenseExpiry &&
+                    (() => {
+                      const daysLeft = Math.ceil(
+                        (new Date(driver.licenseExpiry).getTime() - Date.now()) /
+                          (1000 * 60 * 60 * 24)
+                      );
+                      if (daysLeft < 0) {
+                        return (
+                          <span className="block text-[10px] font-bold text-rose-600 mt-0.5">
+                            Expired ({driver.licenseExpiry})
+                          </span>
+                        );
+                      }
+                      if (daysLeft <= 60) {
+                        return (
+                          <span className="block text-[10px] font-bold text-amber-600 mt-0.5">
+                            Expires in {daysLeft}d
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="block text-[10px] text-slate-400 mt-0.5">
+                          Exp: {driver.licenseExpiry}
+                        </span>
+                      );
+                    })()}
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase">Assigned Bus</span>
+                  <span className="font-medium text-slate-800">
+                    {bus?.busNumber || 'Unassigned'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
+                  Police Verification
+                </span>
+                <span
+                  className={`font-bold uppercase text-[10px] px-2 py-0.5 rounded-full ${
+                    driver.policeVerificationStatus === 'verified'
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : driver.policeVerificationStatus === 'expired'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {driver.policeVerificationStatus || 'pending'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                <span className="inline-flex items-center gap-1 font-mono text-slate-700 truncate">
+                  <KeyRound className="h-3 w-3 text-blue-600 shrink-0" />
+                  {driver.username || driver.phone}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyDriverCreds(driver)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold shrink-0"
+                >
+                  {copiedId === driver.id ? (
+                    <>
+                      <Check className="h-3 w-3" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" /> Copy Login
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {editing && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form
+            onSubmit={handleSave}
+            className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[90dvh] overflow-y-auto shadow-xl"
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              {drivers.some((d) => d.id === editing.id) ? 'Edit Driver' : 'Register Driver'}
+            </h3>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  value={editing.name || ''}
+                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Phone Number</label>
+                <input
+                  type="tel"
+                  required
+                  value={editing.phone || ''}
+                  onChange={(e) => setEditing({ ...editing, phone: e.target.value })}
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">License No.</label>
+                <input
+                  type="text"
+                  value={editing.licenseNumber || ''}
+                  onChange={(e) => setEditing({ ...editing, licenseNumber: e.target.value })}
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">License Expiry</label>
+                <input
+                  type="date"
+                  value={editing.licenseExpiry || ''}
+                  onChange={(e) => setEditing({ ...editing, licenseExpiry: e.target.value })}
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Address</label>
+              <input
+                type="text"
+                value={editing.address || ''}
+                onChange={(e) => setEditing({ ...editing, address: e.target.value })}
+                className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Emergency Contact
+              </label>
+              <input
+                type="tel"
+                value={editing.emergencyContact || ''}
+                onChange={(e) => setEditing({ ...editing, emergencyContact: e.target.value })}
+                className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Police Verification
+                </label>
+                <select
+                  value={editing.policeVerificationStatus || 'pending'}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      policeVerificationStatus: e.target.value as 'verified' | 'pending' | 'expired',
+                    })
+                  }
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm bg-white"
+                >
+                  <option value="pending">Pending</option>
+                  <option value="verified">Verified</option>
+                  <option value="expired">Expired</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Verification Ref / Badge #
+                </label>
+                <input
+                  type="text"
+                  value={editing.policeVerificationRef || ''}
+                  onChange={(e) =>
+                    setEditing({ ...editing, policeVerificationRef: e.target.value })
+                  }
+                  placeholder="PCC-2025-XXXX"
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Portal Login ID
+                </label>
+                <input
+                  type="text"
+                  value={editing.username || ''}
+                  onChange={(e) => setEditing({ ...editing, username: e.target.value })}
+                  placeholder={`driver@${activeOrg.slug}.com`}
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Set / Reset Password
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={portalPassword}
+                  onChange={(e) => setPortalPassword(e.target.value)}
+                  placeholder="Leave blank to keep existing"
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="flex-1 py-3 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold"
+              >
+                Save Driver
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
