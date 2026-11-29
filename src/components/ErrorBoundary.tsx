@@ -10,11 +10,11 @@ interface ErrorBoundaryState {
   errorMessage: string;
 }
 
-function scrubPii(text: string): string {
+export function scrubPii(text: string): string {
   return text
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[REDACTED_EMAIL]')
-    .replace(/\+?\d[\d\s-]{8,}\d/g, '[REDACTED_PHONE]')
-    .replace(/\b\d{1,2}\.\d{4,},\s*\d{1,3}\.\d{4,}\b/g, '[REDACTED_GPS]');
+    .replace(/(?:\+?\d[\d\s()-]{7,}\d)/g, '[REDACTED_PHONE]')
+    .replace(/-?\d{1,2}\.\d{2,},\s*-?\d{1,3}\.\d{2,}/g, '[REDACTED_GPS]');
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -41,7 +41,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         message: scrubPii(error?.message || 'Unknown error'),
         stack: scrubPii((error?.stack || '').slice(0, 1200)),
         componentStack: scrubPii((info?.componentStack || '').slice(0, 800)),
-        path: window.location.pathname,
+        path: window.location.pathname === '/' ? '/' : '/[school-portal]',
         timestamp: new Date().toISOString(),
       }),
     }).catch(() => {});

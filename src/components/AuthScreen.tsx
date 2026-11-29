@@ -72,13 +72,13 @@ export const AuthScreen: React.FC = () => {
                 User ID / Email
               </label>
               <div className="relative">
-                <Mail className="h-4 w-4 text-slate-400 absolute left-3.5 top-3.5" />
+                <Mail className="h-4 w-4 text-slate-500 absolute left-3.5 top-3.5" />
                 <input
                   type="text"
                   value={loginId}
                   onChange={(e) => setLoginId(e.target.value)}
                   placeholder={isSchoolPortal ? `user@${activeOrg!.slug}.com` : 'admin@admin.com'}
-                  className="w-full bg-slate-50 border border-slate-200 focus:border-blue-500 focus:bg-white rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition"
+                  className="w-full bg-slate-50 border border-slate-200 focus:border-blue-500 focus:bg-white rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-500 outline-none transition"
                   required
                 />
               </div>
@@ -87,13 +87,13 @@ export const AuthScreen: React.FC = () => {
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
               <div className="relative">
-                <Lock className="h-4 w-4 text-slate-400 absolute left-3.5 top-3.5" />
+                <Lock className="h-4 w-4 text-slate-500 absolute left-3.5 top-3.5" />
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full bg-slate-50 border border-slate-200 focus:border-blue-500 focus:bg-white rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition"
+                  className="w-full bg-slate-50 border border-slate-200 focus:border-blue-500 focus:bg-white rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-500 outline-none transition"
                   required
                 />
               </div>
@@ -108,7 +108,7 @@ export const AuthScreen: React.FC = () => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold py-3.5 rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
+              className="w-full min-h-[44px] bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold py-3.5 rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
             >
               <ShieldCheck className="h-4 w-4" />
               {loading ? 'Signing in...' : 'Sign In'}
@@ -116,7 +116,7 @@ export const AuthScreen: React.FC = () => {
           </form>
 
           {isSchoolPortal && (
-            <p className="text-[11px] text-slate-400 text-center">
+            <p className="text-xs text-slate-500 text-center">
               Sign in with the credentials provided by your School Admin.
             </p>
           )}

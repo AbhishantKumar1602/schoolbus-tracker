@@ -33,8 +33,21 @@ const StudentsPage = lazy(() =>
 );
 
 const PageLoader: React.FC = () => (
-  <div className="min-h-[40dvh] flex items-center justify-center text-slate-500 text-xs font-medium">
-    Loading...
+  <div className="space-y-4 py-2 animate-pulse" aria-label="Loading content">
+    <div className="bg-white border border-slate-200 rounded-3xl p-4 space-y-3">
+      <div className="flex items-center gap-3">
+        <div className="h-11 w-11 rounded-2xl bg-slate-200 shrink-0" />
+        <div className="space-y-2 flex-1">
+          <div className="h-4 w-40 bg-slate-200 rounded-lg" />
+          <div className="h-3 w-28 bg-slate-100 rounded-lg" />
+        </div>
+      </div>
+      <div className="h-14 w-full bg-slate-100 rounded-2xl" />
+    </div>
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+      <div className="h-4 w-32 bg-slate-200 rounded-lg" />
+      <div className="h-48 w-full bg-slate-100 rounded-xl" />
+    </div>
   </div>
 );
 
@@ -44,8 +57,31 @@ const PortalAppContent: React.FC = () => {
 
   if (authLoading) {
     return (
-      <div className="min-h-dvh flex items-center justify-center bg-slate-50 text-slate-700 font-medium text-sm">
-        Loading Portal...
+      <div
+        className="min-h-dvh bg-slate-50 p-4 flex items-center justify-center"
+        aria-label="Loading portal"
+      >
+        <div className="w-full max-w-md space-y-4 animate-pulse">
+          <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4 shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="h-11 w-11 rounded-2xl bg-slate-200 shrink-0" />
+              <div className="space-y-2 flex-1">
+                <div className="h-4 w-44 bg-slate-200 rounded-lg" />
+                <div className="h-3 w-32 bg-slate-100 rounded-lg" />
+              </div>
+            </div>
+            <div className="space-y-3 pt-2">
+              <div className="h-11 w-full bg-slate-100 rounded-xl" />
+              <div className="h-11 w-full bg-slate-100 rounded-xl" />
+              <div className="h-12 w-full bg-slate-200 rounded-xl" />
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5 shadow-sm">
+            <div className="h-3.5 w-36 bg-slate-200 rounded-lg" />
+            <div className="h-3 w-full bg-slate-100 rounded-lg" />
+            <div className="h-3 w-4/5 bg-slate-100 rounded-lg" />
+          </div>
+        </div>
       </div>
     );
   }

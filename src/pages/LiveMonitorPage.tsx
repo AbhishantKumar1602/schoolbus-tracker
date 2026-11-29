@@ -5,14 +5,19 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Circle,
   Clock,
   Crosshair,
   ExternalLink,
   Eye,
+  FileText,
   MapPin,
+  Megaphone,
   Phone,
+  Send,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Wifi,
   WifiOff,
   Wrench,
@@ -68,10 +73,14 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
     students,
     trips,
     alerts,
+    announcements,
+    auditLogs,
     pickupRequests,
     school,
     resolveAlert,
     reassignRouteToBackupBus,
+    publishAnnouncement,
+    deleteAnnouncement,
   } = useTransport();
 
   const [focusedBusId, setFocusedBusId] = useState<string | null>(null);
@@ -79,7 +88,13 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
   const [expandedRosterBusId, setExpandedRosterBusId] = useState<string | null>(null);
   const [handoverBusId, setHandoverBusId] = useState<string | null>(null);
   const [backupBusId, setBackupBusId] = useState<string>('');
+  const [fleetFilter, setFleetFilter] = useState<'all' | 'running' | 'not_started' | 'ended'>('all');
+  const [annTitle, setAnnTitle] = useState('');
+  const [annMessage, setAnnMessage] = useState('');
+  const [annBusId, setAnnBusId] = useState('');
+  const [annSending, setAnnSending] = useState(false);
   const [showCompletedTrips, setShowCompletedTrips] = useState(false);
+  const [showAuditLogs, setShowAuditLogs] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const seenSosIdsRef = React.useRef<Set<string>>(new Set());
 
@@ -197,6 +212,35 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
     setBackupBusId('');
   };
 
+  const handlePublishAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annTitle.trim() || !annMessage.trim()) return;
+    setAnnSending(true);
+    try {
+      await publishAnnouncement(annTitle.trim(), annMessage.trim(), annBusId || undefined);
+      setAnnTitle('');
+      setAnnMessage('');
+      setAnnBusId('');
+    } finally {
+      setAnnSending(false);
+    }
+  };
+
+  const setupItems: { id: string; label: string; done: boolean; tab: AdminTab }[] = [
+    {
+      id: 'campus',
+      label: 'Campus pinned',
+      done: Boolean(school.lat && school.lng && school.name),
+      tab: 'routes',
+    },
+    { id: 'buses', label: 'Buses added', done: buses.length > 0, tab: 'buses' },
+    { id: 'drivers', label: 'Drivers added', done: drivers.length > 0, tab: 'drivers' },
+    { id: 'routes', label: 'Routes & stops', done: routes.some((r) => r.stops.length > 0), tab: 'routes' },
+    { id: 'students', label: 'Students enrolled', done: students.length > 0, tab: 'students' },
+  ];
+  const setupDoneCount = setupItems.filter((i) => i.done).length;
+  const filteredBuses = buses.filter((b) => (fleetFilter === 'all' ? true : b.status === fleetFilter));
+
   return (
     <div className="space-y-4">
       {/* School Header & Quick Create Actions (Light Theme) */}
@@ -238,13 +282,51 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
         )}
       </div>
 
+      {/* Setup Checklist Card (shown until all 5 are complete) */}
+      {setupDoneCount < setupItems.length && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">School Transport Setup</h3>
+              <p className="text-xs text-slate-600">
+                Complete these steps to go live ({setupDoneCount}/{setupItems.length} done)
+              </p>
+            </div>
+            <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800">
+              {Math.round((setupDoneCount / setupItems.length) * 100)}%
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+            {setupItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigate?.(item.tab)}
+                className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-left text-xs font-semibold transition ${
+                  item.done
+                    ? 'bg-white border-emerald-200 text-emerald-800'
+                    : 'bg-white border-blue-200 text-slate-800 hover:bg-blue-50'
+                }`}
+              >
+                {item.done ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <Circle className="h-4 w-4 text-slate-400 shrink-0" />
+                )}
+                <span className="truncate">{item.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <div className="bg-white border border-slate-200 rounded-2xl p-3">
-          <div className="text-[11px] text-slate-500 font-medium">Live GPS Buses</div>
+          <div className="text-xs text-slate-500 font-medium">Live GPS Buses</div>
           <div className="text-xl font-extrabold text-emerald-600 mt-0.5">
             {liveGpsCount}{' '}
-            <span className="text-xs font-normal text-slate-400">
+            <span className="text-xs font-normal text-slate-500">
               / {buses.length} ({runningCount} on duty)
             </span>
           </div>
@@ -347,11 +429,11 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                   <div>
                     <div className="flex items-center gap-2">
                       <span
-                        className={`font-extrabold uppercase text-[10px] tracking-wider ${style.badge}`}
+                        className={`font-extrabold uppercase text-xs tracking-wider ${style.badge}`}
                       >
                         {alert.type.replace('_', ' ')}
                       </span>
-                      <span className="text-[10px] text-slate-500">
+                      <span className="text-xs text-slate-500">
                         {new Date(alert.createdAt).toLocaleTimeString([], {
                           hour: '2-digit',
                           minute: '2-digit',
@@ -418,15 +500,44 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
       )}
 
       {/* Read-Only Fleet Status, Live Headcounts & Breakdown Handover */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-extrabold text-slate-900">
             Live Fleet Status & Breakdown Handover
           </h3>
-          <span className="text-[11px] text-slate-400">Read-only • Drivers control duty</span>
+          <span className="text-xs text-slate-500">Read-only • Drivers control duty</span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              { id: 'all', label: `All (${buses.length})` },
+              { id: 'running', label: `Active (${runningCount})` },
+              {
+                id: 'not_started',
+                label: `Not Started Yet (${buses.filter((b) => b.status === 'not_started').length})`,
+              },
+              {
+                id: 'ended',
+                label: `Ended (${buses.filter((b) => b.status === 'ended').length})`,
+              },
+            ] as const
+          ).map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setFleetFilter(chip.id)}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+                fleetFilter === chip.id
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {buses.map((bus) => {
+          {filteredBuses.map((bus) => {
             const drv = drivers.find((d) => d.id === bus.driverId);
             const route = routes.find((r) => r.id === bus.routeId);
             const activeTrip = trips.find((t) => t.busId === bus.id && t.status === 'running');
@@ -458,7 +569,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-extrabold text-sm text-slate-900">{bus.busNumber}</span>
                       <span
-                        className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
+                        className={`inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full uppercase border ${
                           gps.state === 'live'
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : gps.state === 'delayed'
@@ -479,7 +590,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                         {gps.label}
                       </span>
                       <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                        className={`text-xs font-bold px-2 py-0.5 rounded-full uppercase ${
                           bus.status === 'running'
                             ? 'bg-blue-50 text-blue-700'
                             : bus.status === 'ended'
@@ -490,7 +601,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                         {bus.status === 'running' ? 'Trip Active' : bus.status.replace('_', ' ')}
                       </span>
                       {activeTrip && (
-                        <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                        <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
                           {activeTrip.type}
                         </span>
                       )}
@@ -511,7 +622,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                             : ''}
                         </span>
                       ) : (
-                        <span className="text-slate-400">
+                        <span className="text-slate-500">
                           Last GPS ping: {gps.ageText}
                           {bus.liveLocation?.updatedAt
                             ? ` (${new Date(bus.liveLocation.updatedAt).toLocaleTimeString([], {
@@ -555,22 +666,22 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
 
                 {activeTrip && (
                   <div className="space-y-2">
-                    <div className="grid grid-cols-4 gap-1 text-center text-[11px] bg-slate-50 border border-slate-100 rounded-xl px-2 py-2">
+                    <div className="grid grid-cols-4 gap-1 text-center text-xs bg-slate-50 border border-slate-100 rounded-xl px-2 py-2">
                       <div>
                         <span className="text-amber-600 font-bold block">{waiting}</span>
-                        <span className="text-[10px] text-slate-500">Wait</span>
+                        <span className="text-xs text-slate-500">Wait</span>
                       </div>
                       <div>
                         <span className="text-blue-700 font-bold block">{boarded}</span>
-                        <span className="text-[10px] text-slate-500">On Bus</span>
+                        <span className="text-xs text-slate-500">On Bus</span>
                       </div>
                       <div>
                         <span className="text-emerald-700 font-bold block">{dropped}</span>
-                        <span className="text-[10px] text-slate-500">Dropped</span>
+                        <span className="text-xs text-slate-500">Dropped</span>
                       </div>
                       <div>
                         <span className="text-slate-600 font-bold block">{absent}</span>
-                        <span className="text-[10px] text-slate-500">Absent</span>
+                        <span className="text-xs text-slate-500">Absent</span>
                       </div>
                     </div>
 
@@ -597,7 +708,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                             >
                               <div>
                                 <div className="font-semibold text-slate-900">{st.name}</div>
-                                <div className="text-[10px] text-slate-500">
+                                <div className="text-xs text-slate-500">
                                   Class {st.className}-{st.section}
                                   {att?.inTime
                                     ? ` • In ${new Date(att.inTime).toLocaleTimeString([], {
@@ -614,7 +725,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                                 </div>
                               </div>
                               <span
-                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                className={`text-xs font-bold uppercase px-2 py-0.5 rounded-full ${
                                   status === 'dropped'
                                     ? 'bg-emerald-100 text-emerald-700'
                                     : status === 'boarded'
@@ -724,7 +835,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                       </div>
                     </div>
                     {trp.safetyConfirmed && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">
+                      <span className="inline-flex items-center gap-1 text-xs font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">
                         <ShieldCheck className="h-3 w-3" /> Safe Check
                       </span>
                     )}
@@ -735,6 +846,152 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
           )}
         </div>
       )}
+
+      {/* Broadcast Announcement Composer + List */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-sm">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+            <Megaphone className="h-4 w-4 text-blue-600" />
+            Broadcast Announcement
+          </h3>
+          <span className="text-xs text-slate-500">{announcements.length} active</span>
+        </div>
+        <form onSubmit={handlePublishAnnouncement} className="space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              required
+              value={annTitle}
+              onChange={(e) => setAnnTitle(e.target.value)}
+              placeholder="Announcement title (e.g. Rain Delay)"
+              className="sm:col-span-2 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
+            />
+            <select
+              value={annBusId}
+              onChange={(e) => setAnnBusId(e.target.value)}
+              className="border border-slate-200 rounded-xl px-3 py-2 text-xs bg-white text-slate-800"
+            >
+              <option value="">All Buses</option>
+              {buses.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.busNumber} only
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              required
+              value={annMessage}
+              onChange={(e) => setAnnMessage(e.target.value)}
+              placeholder="Message to parents and drivers..."
+              className="flex-1 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
+            />
+            <button
+              type="submit"
+              disabled={annSending}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold shrink-0"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {annSending ? 'Publishing...' : 'Publish'}
+            </button>
+          </div>
+        </form>
+
+        {announcements.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            {announcements.map((ann) => {
+              const targetBus = ann.busId ? buses.find((b) => b.id === ann.busId) : null;
+              return (
+                <div
+                  key={ann.id}
+                  className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2.5 flex items-start justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-slate-900">{ann.title}</span>
+                      {targetBus && (
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
+                          {targetBus.busNumber}
+                        </span>
+                      )}
+                      <span className="text-xs text-slate-500">
+                        {new Date(ann.createdAt).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    <p className="text-slate-700 mt-0.5">{ann.message}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteAnnouncement(ann.id)}
+                    aria-label={`Delete announcement ${ann.title}`}
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600 shrink-0"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Audit Log Viewer */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+        <button
+          type="button"
+          onClick={() => setShowAuditLogs((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between text-xs font-extrabold text-slate-800 hover:bg-slate-50"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <FileText className="h-4 w-4 text-indigo-600" />
+            Audit Log Viewer ({auditLogs.length})
+          </span>
+          {showAuditLogs ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </button>
+        {showAuditLogs && (
+          <div className="px-3.5 pb-3.5 space-y-2">
+            {auditLogs.length === 0 ? (
+              <p className="text-xs text-slate-500 py-1">No audit log entries yet.</p>
+            ) : (
+              auditLogs.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 flex items-start justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-bold text-slate-900">{entry.action}</span>
+                      {entry.actorRole && (
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                          {entry.actorRole}
+                        </span>
+                      )}
+                    </div>
+                    {entry.detail && <div className="text-slate-600 mt-0.5">{entry.detail}</div>}
+                  </div>
+                  <span className="text-xs text-slate-500 shrink-0">
+                    {entry.createdAtMs
+                      ? new Date(entry.createdAtMs).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : '—'}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

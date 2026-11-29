@@ -42,13 +42,33 @@ service cloud.firestore {
       return isSchoolAdmin(slug) || isDriver(slug) || isStudent(slug);
     }
 
+    function hasBusAccess(busId) {
+      return busId != null && (
+        request.auth.token.busId == busId
+        || ('busIds' in request.auth.token
+            && request.auth.token.busIds is list
+            && busId in request.auth.token.busIds)
+      );
+    }
+
+    function hasStudentAccess(studentId) {
+      return studentId != null && (
+        request.auth.token.studentId == studentId
+        || ('studentIds' in request.auth.token
+            && request.auth.token.studentIds is list
+            && studentId in request.auth.token.studentIds)
+      );
+    }
+
     // ------------------------------------------------------------------
     // Public Portal Lookup (Minimal non-PII metadata: { id, slug, name, status })
     // Needed by /<schoolslug> login screen before authentication.
+    // allow get only (disable list enumeration of all onboarded schools).
     // ------------------------------------------------------------------
     match /orgPublic/{slug} {
-      allow read: if true;
-      allow write: if false; // Written ONLY by Cloud Functions (Admin SDK)
+      allow get: if true;
+      allow list: if false;
+      allow write: if false; // Written ONLY by Admin SDK
     }
 
     // ------------------------------------------------------------------
@@ -85,13 +105,13 @@ service cloud.firestore {
 
       // Buses — CORE RULE ENFORCED ON SERVER:
       // - School Admin: full read/write
-      // - Driver: read & update ONLY assigned bus (liveLocation & status only)
-      // - Student/Parent: read ONLY assigned bus AND ONLY while status == 'running'
+      // - Driver: read & update ONLY assigned bus (liveLocation & valid status only)
+      // - Student/Parent: read ONLY assigned bus(es) AND ONLY while status == 'running'
       match /buses/{busId} {
         allow read: if isSchoolAdmin(slug)
           || (isDriver(slug) && request.auth.token.busId == busId)
           || (isStudent(slug)
-              && (request.auth.token.busId == busId || resource.data.id == request.auth.token.busId)
+              && (hasBusAccess(busId) || hasBusAccess(resource.data.id))
               && resource.data.status == 'running');
 
         allow create, delete: if isSchoolAdmin(slug);
@@ -101,13 +121,19 @@ service cloud.firestore {
               && request.auth.token.busId == busId
               && request.resource.data.diff(resource.data).affectedKeys()
                    .hasOnly(['liveLocation', 'status'])
+              && request.resource.data.status in ['not_started', 'running', 'ended']
               && (!('liveLocation' in request.resource.data)
                   || (request.resource.data.liveLocation.lat is number
                       && request.resource.data.liveLocation.lng is number
+                      && request.resource.data.liveLocation.updatedAt is number
                       && request.resource.data.liveLocation.lat >= -90
                       && request.resource.data.liveLocation.lat <= 90
                       && request.resource.data.liveLocation.lng >= -180
                       && request.resource.data.liveLocation.lng <= 180
+                      && (!('accuracyMeters' in request.resource.data.liveLocation)
+                          || request.resource.data.liveLocation.accuracyMeters == null
+                          || (request.resource.data.liveLocation.accuracyMeters is number
+                              && request.resource.data.liveLocation.accuracyMeters >= 0))
                       && (!('speedKmh' in request.resource.data.liveLocation)
                           || request.resource.data.liveLocation.speedKmh == null
                           || (request.resource.data.liveLocation.speedKmh is number
@@ -126,49 +152,70 @@ service cloud.firestore {
       match /driverPublic/{driverId} {
         allow read: if isSchoolAdmin(slug)
           || (isDriver(slug) && request.auth.token.driverId == driverId)
-          || (isStudent(slug) && resource.data.assignedBusId == request.auth.token.busId);
+          || (isStudent(slug) && hasBusAccess(resource.data.assignedBusId));
         allow write: if isSchoolAdmin(slug);
       }
 
       // Students — Zero cross-family IDOR:
       // - School Admin: full read/write
       // - Driver: read ONLY students assigned to driver's bus
-      // - Student/Parent: read ONLY own child(ren) matched by studentId claim OR verified email loginId;
-      //   may update ONLY parentalConsent
+      // - Student/Parent: read ONLY own child(ren) matched by server-assigned studentId/studentIds claim
+      //   (or verified email); may update ONLY validated parentalConsent
       match /students/{studentId} {
         allow read: if isSchoolAdmin(slug)
           || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
           || (isStudent(slug)
-              && (request.auth.token.studentId == studentId
-                  || (request.auth.token.email != null
+              && (hasStudentAccess(studentId)
+                  || (request.auth.token.email_verified == true
                       && resource.data.loginId == request.auth.token.email)));
         allow create, delete: if isSchoolAdmin(slug);
         allow update: if isSchoolAdmin(slug)
           || (isStudent(slug)
-              && (request.auth.token.studentId == studentId
-                  || (request.auth.token.email != null
+              && (hasStudentAccess(studentId)
+                  || (request.auth.token.email_verified == true
                       && resource.data.loginId == request.auth.token.email))
               && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['parentalConsent']));
+                   .hasOnly(['parentalConsent'])
+              && request.resource.data.parentalConsent is map
+              && request.resource.data.parentalConsent.status in ['granted', 'withdrawn']
+              && request.resource.data.parentalConsent.recordedBy == 'parent'
+              && request.resource.data.parentalConsent.noticeVersion is string
+              && request.resource.data.parentalConsent.guardianName is string
+              && request.resource.data.parentalConsent.guardianName.size() >= 2
+              && request.resource.data.parentalConsent.guardianName.size() <= 120);
       }
 
-      // Trips & Attendance
+      // Trips & Full Roster Attendance — School Admin & Assigned Bus Driver ONLY (no Parent cross-family leak)
       match /trips/{tripId} {
         allow read: if isSchoolAdmin(slug)
-          || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
-          || (isStudent(slug) && resource.data.busId == request.auth.token.busId);
+          || (isDriver(slug) && resource.data.busId == request.auth.token.busId);
 
         allow create: if isSchoolAdmin(slug)
-          || (isDriver(slug) && request.resource.data.busId == request.auth.token.busId);
+          || (isDriver(slug)
+              && request.resource.data.busId == request.auth.token.busId
+              && request.resource.data.status in ['not_started', 'running', 'ended']);
 
         allow update: if isSchoolAdmin(slug)
           || (isDriver(slug)
               && resource.data.busId == request.auth.token.busId
-              && request.resource.data.busId == request.auth.token.busId)
+              && request.resource.data.busId == request.auth.token.busId
+              && request.resource.data.status in ['not_started', 'running', 'ended']);
+
+        allow delete: if isSchoolAdmin(slug);
+      }
+
+      // Per-Student Trip Attendance (Parent-safe isolated projection: zero cross-family IDOR)
+      match /tripAttendance/{attId} {
+        allow read: if isSchoolAdmin(slug)
+          || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
+          || (isStudent(slug) && hasStudentAccess(resource.data.studentId));
+
+        allow create, update: if isSchoolAdmin(slug)
+          || (isDriver(slug) && request.resource.data.busId == request.auth.token.busId)
           || (isStudent(slug)
-              && resource.data.busId == request.auth.token.busId
-              && resource.data.status == 'running'
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attendance']));
+              && hasStudentAccess(request.resource.data.studentId)
+              && hasBusAccess(request.resource.data.busId)
+              && request.resource.data.status in ['absent', 'waiting']);
 
         allow delete: if isSchoolAdmin(slug);
       }
@@ -176,11 +223,11 @@ service cloud.firestore {
       // Pickup / Profile Change Requests
       match /pickupRequests/{reqId} {
         allow read: if isSchoolAdmin(slug)
-          || (isStudent(slug) && resource.data.studentId == request.auth.token.studentId);
+          || (isStudent(slug) && hasStudentAccess(resource.data.studentId));
 
         allow create: if isSchoolAdmin(slug)
           || (isStudent(slug)
-              && request.resource.data.studentId == request.auth.token.studentId
+              && hasStudentAccess(request.resource.data.studentId)
               && request.resource.data.status == 'pending');
 
         allow update, delete: if isSchoolAdmin(slug);
@@ -190,18 +237,30 @@ service cloud.firestore {
       match /alerts/{alertId} {
         allow read: if isSchoolAdmin(slug)
           || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
-          || (isStudent(slug) && resource.data.busId == request.auth.token.busId);
+          || (isStudent(slug)
+              && hasBusAccess(resource.data.busId)
+              && resource.data.resolved == false);
 
         allow create: if isSchoolAdmin(slug)
-          || (isDriver(slug) && request.resource.data.busId == request.auth.token.busId);
+          || (isDriver(slug)
+              && request.resource.data.busId == request.auth.token.busId
+              && request.resource.data.type in ['late_start', 'long_stop', 'off_route', 'overspeed', 'sos', 'breakdown', 'delay']
+              && request.resource.data.message is string
+              && request.resource.data.message.size() <= 500);
 
         allow update, delete: if isSchoolAdmin(slug);
       }
 
-      // Admin Audit Logs (append-only via Cloud Functions)
+      // Admin Audit Logs (append-only via Cloud Functions / Admin API)
       match /auditLogs/{logId} {
         allow read: if isSchoolAdmin(slug);
         allow write: if false;
+      }
+
+      // School Announcements (Broadcasts to Drivers & Parents)
+      match /announcements/{annId} {
+        allow read: if isSchoolMember(slug);
+        allow write: if isSchoolAdmin(slug);
       }
     }
 

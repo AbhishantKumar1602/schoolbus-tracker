@@ -1,4 +1,5 @@
 {
+  "regions": ["bom1"],
   "headers": [
     {
       "source": "/(.*)",
@@ -32,5 +33,8 @@
   ],
   "rewrites": [
     { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ],
+  "crons": [
+    { "path": "/api/cron", "schedule": "0 18 * * *" }
   ]
 }

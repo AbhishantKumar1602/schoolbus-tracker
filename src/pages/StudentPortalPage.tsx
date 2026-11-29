@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bus as BusIcon,
@@ -10,6 +10,7 @@ import {
   History,
   Lock,
   Map as MapIcon,
+  Megaphone,
   Navigation,
   Phone,
   RotateCcw,
@@ -24,7 +25,7 @@ import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
 import { ParentalConsentGate } from '../components/ParentalConsentGate';
 import { useTransport } from '../services/realtimeStore';
 import type { Student } from '../types/models';
-import { formatDistance, getDistanceKm } from '../utils/geo';
+import { formatDistance, getDistanceKm, getIstDateIso } from '../utils/geo';
 import { getGpsSignalStatus } from '../utils/gpsStatus';
 import { usePortalLang } from '../utils/i18n';
 import {
@@ -36,6 +37,12 @@ import {
 } from '../utils/routing';
 
 const STUDENT_SESSION_KEY = 'schoolbus_student_session_v1';
+const NEAR_ME_DISTANCE_KEY = 'schoolbus_near_me_km_v1';
+const NEAR_ME_OPTIONS: { value: number; label: string }[] = [
+  { value: 0.5, label: '500m' },
+  { value: 1, label: '1km' },
+  { value: 2, label: '2km' },
+];
 
 type StudentTab = 'track' | 'requests' | 'info';
 
@@ -59,6 +66,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
     routes,
     trips,
     alerts,
+    announcements,
     pickupRequests,
     school,
     activeOrg,
@@ -77,9 +85,19 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
   const { lang, toggleLang, t } = usePortalLang();
   const [activeTab, setActiveTab] = useState<StudentTab>('track');
+  const [nearMeKm, setNearMeKm] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(NEAR_ME_DISTANCE_KEY));
+    return saved === 0.5 || saved === 1 || saved === 2 ? saved : 1;
+  });
   const [roadRoute, setRoadRoute] = useState<RoadRouteResult | null>(null);
   const [osrmOrderedIds, setOsrmOrderedIds] = useState<string[] | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const lastOsrmFetchRef = useRef<{ at: number; lat: number; lng: number; destKey: string } | null>(null);
+
+  const handleNearMeChange = (km: number) => {
+    setNearMeKm(km);
+    localStorage.setItem(NEAR_ME_DISTANCE_KEY, String(km));
+  };
 
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 5000);
@@ -99,7 +117,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
   const student: Student | undefined =
     students.find((s) => s.id === effectiveStudentId) || students[0];
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getIstDateIso(new Date(now));
   const isHolidayToday = Boolean(school.holidays?.includes(todayIso));
   const bus = buses.find((b) => b.id === student?.busId);
   const driver = drivers.find((d) => d.id === bus?.driverId);
@@ -246,11 +264,28 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
     .map(([lat, lng]) => `${lat.toFixed(5)},${lng.toFixed(5)}`)
     .join('|');
 
-  // Fetch true stop-by-stop road-following route + accurate ETA (including 45s per intermediate stop)
+  // Fetch true stop-by-stop road-following route + accurate ETA (debounced >=25s or >150m move)
   useEffect(() => {
     if (routeWaypoints.length < 2) {
       setRoadRoute(null);
       return;
+    }
+    if (busLat !== undefined && busLng !== undefined) {
+      const destKey = routeWaypoints
+        .slice(1)
+        .map(([lt, lg]) => `${lt.toFixed(4)},${lg.toFixed(4)}`)
+        .join('|');
+      const prev = lastOsrmFetchRef.current;
+      const curNow = Date.now();
+      if (
+        prev &&
+        prev.destKey === destKey &&
+        curNow - prev.at < 25_000 &&
+        getDistanceKm(busLat, busLng, prev.lat, prev.lng) < 0.15
+      ) {
+        return;
+      }
+      lastOsrmFetchRef.current = { at: curNow, lat: busLat, lng: busLng, destKey };
     }
     const controller = new AbortController();
     fetchMultiStopRouteSummary(routeWaypoints, 45, controller.signal)
@@ -353,7 +388,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
             {onExitStudentMode && (
               <button
                 onClick={onExitStudentMode}
-                className="text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-xl transition"
+                className="min-h-[44px] text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl transition"
               >
                 Admin
               </button>
@@ -370,7 +405,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 value={loginInput}
                 onChange={(e) => setLoginInput(e.target.value)}
                 placeholder="SDAV-2024-0101 or +91 99001 11223"
-                className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition"
+                className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-500 outline-none transition"
                 required
               />
             </div>
@@ -383,7 +418,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
             <button
               type="submit"
-              className="w-full bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold py-3.5 rounded-xl text-sm flex items-center justify-center gap-2 shadow-sm transition"
+              className="w-full min-h-[44px] bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold py-3.5 rounded-xl text-sm flex items-center justify-center gap-2 shadow-sm transition"
             >
               <UserCheck className="h-4 w-4" />
               Track My School Bus
@@ -392,7 +427,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
           {import.meta.env.DEV && (
             <div className="pt-4 border-t border-slate-100 space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 Quick Demo Sign-In (Dev Only)
               </div>
               <div className="grid grid-cols-1 gap-2">
@@ -403,7 +438,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       key={st.id}
                       type="button"
                       onClick={() => quickSignIn(st.id)}
-                      className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50/60 border border-slate-200 hover:border-indigo-200 text-left transition"
+                      className="min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50/60 border border-slate-200 hover:border-indigo-200 text-left transition"
                     >
                       <div>
                         <div className="text-xs font-bold text-slate-900">
@@ -412,9 +447,9 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                             (Class {st.className}-{st.section})
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500 font-mono">{st.admissionNo}</div>
+                        <div className="text-xs text-slate-500 font-mono">{st.admissionNo}</div>
                       </div>
-                      <span className="text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg">
+                      <span className="text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg">
                         {stBus?.busNumber || 'No Bus'}
                       </span>
                     </button>
@@ -426,7 +461,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDriverMode}
-                  className="w-full mt-2 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+                  className="w-full min-h-[44px] mt-2 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
                 >
                   Switch to Driver Login
                 </button>
@@ -460,7 +495,14 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
     Boolean(activeTrip) &&
     myStatus === 'waiting' &&
     distToPickupKm !== null &&
-    distToPickupKm <= 1.0;
+    distToPickupKm <= nearMeKm;
+
+  const nearMeBadgeLabel =
+    nearMeKm === 0.5 ? 'Near (<500m)' : nearMeKm === 2 ? 'Near (<2 km)' : 'Near (<1 km)';
+
+  const relevantAnnouncements = announcements
+    .filter((a) => !a.busId || a.busId === bus?.id)
+    .sort((a, b) => b.createdAt - a.createdAt);
 
   // SEC-04: Render ONLY the student's assigned bus, and ONLY while the trip is actively running
   const mapPins: MapPinItem[] = [
@@ -509,13 +551,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
       {/* FUN-04: Multi-Child Parent Switcher (appears automatically when 2+ siblings share login) */}
       {students.length > 1 && (
         <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-sm flex items-center gap-1.5 overflow-x-auto">
-          <span className="text-[11px] font-bold text-slate-400 px-2 shrink-0">Children:</span>
+          <span className="text-xs font-bold text-slate-600 px-2 shrink-0">Children:</span>
           {students.map((child) => (
             <button
               key={child.id}
               type="button"
               onClick={() => setSelectedChildId(child.id)}
-              className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+              className={`min-h-[44px] shrink-0 px-3 py-2 rounded-xl text-xs font-bold transition ${
                 student.id === child.id
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -559,13 +601,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               type="button"
               onClick={toggleLang}
               title="Switch English / Hindi"
-              className="text-xs font-extrabold text-slate-700 bg-slate-100 hover:bg-slate-200 px-2.5 py-2 rounded-xl transition"
+              className="min-h-[44px] min-w-[44px] text-xs font-extrabold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl transition"
             >
               {lang === 'en' ? 'हिंदी' : 'EN'}
             </button>
             <button
               onClick={handleSignOut}
-              className="text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl transition"
+              className="min-h-[44px] text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl transition"
             >
               {t.signOut}
             </button>
@@ -588,7 +630,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 {school.afternoonWindowStart}–{school.afternoonWindowEnd}
               </div>
             </div>
-            <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 shrink-0">
+            <span className="text-xs font-bold uppercase px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 shrink-0">
               Standby
             </span>
           </div>
@@ -600,7 +642,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 <div className="text-xs font-extrabold text-emerald-950">
                   Safely Dropped {activeTrip.type === 'morning' ? `at ${school.name}` : 'at Home'}
                 </div>
-                <div className="text-[11px] text-emerald-700 mt-0.5">
+                <div className="text-xs text-emerald-700 mt-0.5">
                   {myAttendance?.outTime
                     ? `Confirmed at ${new Date(myAttendance.outTime).toLocaleTimeString([], {
                         hour: '2-digit',
@@ -610,7 +652,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 </div>
               </div>
             </div>
-            <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-emerald-600 text-white shrink-0">
+            <span className="text-xs font-bold uppercase px-2.5 py-1 rounded-full bg-emerald-600 text-white shrink-0">
               Safe
             </span>
           </div>
@@ -623,7 +665,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   On Board {bus.busNumber} • Reaches {liveDestination.label}{' '}
                   {roadRoute ? `in ~${formatEtaMinutes(roadRoute.durationSeconds)}` : 'soon'}
                 </div>
-                <div className="text-[11px] text-blue-700 mt-0.5">
+                <div className="text-xs text-blue-700 mt-0.5">
                   {myAttendance?.inTime
                     ? `Boarded at ${new Date(myAttendance.inTime).toLocaleTimeString([], {
                         hour: '2-digit',
@@ -634,7 +676,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 </div>
               </div>
             </div>
-            <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-blue-600 text-white shrink-0">
+            <span className="text-xs font-bold uppercase px-2.5 py-1 rounded-full bg-blue-600 text-white shrink-0">
               On Bus
             </span>
           </div>
@@ -644,14 +686,14 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               <div className="text-xs font-extrabold text-slate-900">
                 Marked Absent for {activeTrip.type} shift
               </div>
-              <div className="text-[11px] text-slate-600 mt-0.5">
+              <div className="text-xs text-slate-600 mt-0.5">
                 Driver has been notified to skip this pickup stop.
               </div>
             </div>
             <button
               type="button"
               onClick={handleToggleAbsent}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold shrink-0"
+              className="min-h-[44px] inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold shrink-0"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Cancel
@@ -679,7 +721,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       )}`
                     : `${bus.busNumber} is On the Way`}
                 </div>
-                <div className="text-[11px] text-slate-600 mt-0.5">
+                <div className="text-xs text-slate-600 mt-0.5">
                   {roadRoute
                     ? `${formatDistance(roadRoute.distanceMeters / 1000)} along bus route`
                     : distToPickupKm !== null
@@ -690,13 +732,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               </div>
             </div>
             <span
-              className={`text-[10px] font-bold uppercase px-2.5 py-1 rounded-full shrink-0 ${
+              className={`text-xs font-bold uppercase px-2.5 py-1 rounded-full shrink-0 ${
                 isApproaching
                   ? 'bg-amber-400 text-amber-950'
                   : 'bg-indigo-600 text-white'
               }`}
             >
-              {isApproaching ? 'Near (<1 km)' : 'En Route'}
+              {isApproaching ? nearMeBadgeLabel : 'En Route'}
             </span>
           </div>
         )}
@@ -712,7 +754,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
             >
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <div className="font-extrabold uppercase text-[10px] text-amber-800">
+                <div className="font-extrabold uppercase text-xs text-amber-800">
                   {alt.type.replace('_', ' ')} Notice
                 </div>
                 <div className="mt-0.5">{alt.message}</div>
@@ -722,12 +764,46 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
         </div>
       )}
 
+      {/* School Announcements Inbox */}
+      {relevantAnnouncements.length > 0 && (
+        <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3.5 space-y-2 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-950">
+              <Megaphone className="h-4 w-4 text-indigo-600 shrink-0" />
+              School Announcements
+            </div>
+            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+              {relevantAnnouncements.length}
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {relevantAnnouncements.slice(0, 3).map((ann) => (
+              <div
+                key={ann.id}
+                className="bg-white/90 border border-indigo-100 rounded-xl px-3 py-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900">{ann.title}</span>
+                  <span className="text-xs text-slate-500 shrink-0">
+                    {new Date(ann.createdAt).toLocaleDateString([], {
+                      month: 'short',
+                      day: 'numeric',
+                    })}
+                  </span>
+                </div>
+                <p className="text-slate-600 mt-0.5">{ann.message}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 3-Tab Switcher */}
       <div className="grid grid-cols-3 gap-1.5 bg-white border border-slate-200 p-1.5 rounded-2xl shadow-sm">
         <button
           type="button"
           onClick={() => setActiveTab('track')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
+          className={`min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
             activeTab === 'track'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'text-slate-600 hover:bg-slate-50'
@@ -739,7 +815,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('requests')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
+          className={`min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
             activeTab === 'requests'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'text-slate-600 hover:bg-slate-50'
@@ -751,7 +827,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('info')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
+          className={`min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
             activeTab === 'info'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'text-slate-600 hover:bg-slate-50'
@@ -771,7 +847,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 <div className="text-xs font-extrabold text-slate-900">
                   Live Bus Tracking
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
                   <span className="inline-flex items-center gap-1">
                     <span className="h-2.5 w-2.5 rounded-full bg-indigo-600" />{' '}
                     {isBusActive && bus
@@ -783,7 +859,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               <div className="flex items-center gap-1.5 shrink-0">
                 {isBusActive && bus && (
                   <span
-                    className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-xl border ${
+                    className={`inline-flex items-center gap-1 text-xs font-bold px-2 py-1 rounded-xl border ${
                       busGps.state === 'live'
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         : busGps.state === 'delayed'
@@ -816,6 +892,62 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               fitKey={`student-${bus?.id || ''}-${liveDestination.label}`}
               className="h-[340px] sm:h-[400px] w-full rounded-xl overflow-hidden border border-slate-200"
             />
+
+            {/* Near Me Alert Distance Selector */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+              <span className="text-xs font-semibold text-slate-600">
+                &ldquo;Near Me&rdquo; alert distance
+              </span>
+              <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                {NEAR_ME_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleNearMeChange(opt.value)}
+                    className={`min-h-[44px] px-3 rounded-lg text-xs font-bold transition ${
+                      nearMeKm === opt.value
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Assigned Bus, Driver & Attendant Trust Card */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="bg-slate-50 rounded-xl p-2.5">
+                <div className="text-xs uppercase text-slate-500 font-semibold">Bus Plate</div>
+                <div className="font-bold text-slate-900 mt-0.5">
+                  {bus ? `${bus.busNumber} • ${bus.plate}` : 'Unassigned'}
+                </div>
+              </div>
+              <div className="bg-slate-50 rounded-xl p-2.5">
+                <div className="text-xs uppercase text-slate-500 font-semibold">Driver</div>
+                <div className="font-bold text-slate-900 mt-0.5">
+                  {driver?.name || 'Unassigned'}
+                </div>
+              </div>
+              <div className="bg-slate-50 rounded-xl p-2.5">
+                <div className="text-xs uppercase text-slate-500 font-semibold">Attendant</div>
+                <div className="font-bold text-slate-900 mt-0.5">
+                  {bus?.attendantName || 'Not listed'}
+                </div>
+                {bus?.attendantPhone && (
+                  <a
+                    href={`tel:${bus.attendantPhone.replace(/\s+/g, '')}`}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 hover:text-indigo-800 mt-0.5"
+                  >
+                    <Phone className="h-3 w-3" />
+                    {bus.attendantPhone}
+                  </a>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Parent Quick Actions */}
@@ -823,13 +955,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
             {driver ? (
               <a
                 href={`tel:${driver.phone.replace(/\s+/g, '')}`}
-                className="flex items-center justify-center gap-2 py-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-900 text-xs font-bold shadow-sm transition"
+                className="min-h-[44px] flex items-center justify-center gap-2 py-3.5 px-3 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-900 text-xs font-bold shadow-sm transition"
               >
-                <Phone className="h-4 w-4 text-emerald-600" />
+                <Phone className="h-4 w-4 text-emerald-600 shrink-0" />
                 {t.callDriver} ({driver.name.split(' ')[0]})
               </a>
             ) : (
-              <div className="flex items-center justify-center py-3.5 rounded-2xl bg-slate-100 text-slate-400 text-xs font-semibold">
+              <div className="min-h-[44px] flex items-center justify-center py-3.5 px-3 rounded-2xl bg-slate-100 text-slate-500 text-xs font-semibold">
                 No Driver Assigned
               </div>
             )}
@@ -838,15 +970,25 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               type="button"
               disabled={!activeTrip || (myStatus !== 'waiting' && myStatus !== 'absent')}
               onClick={handleToggleAbsent}
-              className={`flex items-center justify-center gap-2 py-3.5 rounded-2xl text-xs font-bold border shadow-sm transition disabled:opacity-45 ${
+              className={`min-h-[44px] flex items-center justify-center gap-2 py-3.5 px-3 rounded-2xl text-xs font-bold border shadow-sm transition disabled:opacity-45 ${
                 myStatus === 'absent'
                   ? 'bg-amber-50 border-amber-300 text-amber-900'
                   : 'bg-white hover:bg-rose-50 border-slate-200 text-rose-700'
               }`}
             >
-              <CalendarX2 className="h-4 w-4" />
+              <CalendarX2 className="h-4 w-4 shrink-0" />
               {myStatus === 'absent' ? t.undoAbsent : t.markAbsentToday}
             </button>
+
+            {school.phone && (
+              <a
+                href={`tel:${school.phone.replace(/\s+/g, '')}`}
+                className="col-span-2 min-h-[44px] flex items-center justify-center gap-2 py-3.5 px-3 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-900 text-xs font-bold shadow-sm transition"
+              >
+                <School className="h-4 w-4 text-blue-600 shrink-0" />
+                Call School ({school.phone})
+              </a>
+            )}
           </div>
         </div>
       )}
@@ -948,7 +1090,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setReqPin(null)}
-                      className="text-rose-600 font-semibold"
+                      className="min-h-[44px] inline-flex items-center px-2 text-rose-600 font-semibold"
                     >
                       Clear Pin
                     </button>
@@ -998,7 +1140,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               <button
                 type="submit"
                 disabled={!hasAnyUpdateField}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold transition"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-bold transition"
               >
                 <Send className="h-3.5 w-3.5" />
                 Send Request for Admin Approval
@@ -1039,7 +1181,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                     <div className="text-[11px] text-slate-500">{req.reason}</div>
                   </div>
                   <span
-                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                    className={`text-xs font-bold uppercase px-2 py-0.5 rounded-full shrink-0 ${
                       req.status === 'approved'
                         ? 'bg-emerald-100 text-emerald-700'
                         : req.status === 'rejected'
@@ -1066,35 +1208,35 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
             </h2>
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="bg-slate-50 rounded-xl p-2.5">
-                <div className="text-[10px] uppercase text-slate-400 font-semibold">Bus</div>
+                <div className="text-xs uppercase text-slate-500 font-semibold">Bus</div>
                 <div className="font-bold text-slate-900 mt-0.5">
                   {bus ? `${bus.busNumber} • ${bus.plate}` : 'Unassigned'}
                 </div>
-                <div className="text-[11px] text-slate-500">{bus?.model}</div>
+                <div className="text-xs text-slate-500">{bus?.model}</div>
               </div>
               <div className="bg-slate-50 rounded-xl p-2.5">
-                <div className="text-[10px] uppercase text-slate-400 font-semibold">Driver</div>
+                <div className="text-xs uppercase text-slate-500 font-semibold">Driver</div>
                 <div className="font-bold text-slate-900 mt-0.5">
                   {driver?.name || 'Unassigned'}
                 </div>
-                <div className="text-[11px] text-slate-500">{driver?.phone}</div>
+                <div className="text-xs text-slate-500">{driver?.phone}</div>
               </div>
               <div className="bg-slate-50 rounded-xl p-2.5">
-                <div className="text-[10px] uppercase text-slate-400 font-semibold">Pickup Stop</div>
+                <div className="text-xs uppercase text-slate-500 font-semibold">Pickup Stop</div>
                 <div className="font-bold text-slate-900 mt-0.5">
                   {pickupStop?.name || 'Custom Pin'}
                 </div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-xs text-slate-500">
                   {pickupStop ? `ETA ${pickupStop.expectedTime}` : student.homeAddress}
                 </div>
               </div>
               <div className="bg-slate-50 rounded-xl p-2.5">
-                <div className="text-[10px] uppercase text-slate-400 font-semibold">Campus</div>
+                <div className="text-xs uppercase text-slate-500 font-semibold">Campus</div>
                 <div className="font-bold text-slate-900 mt-0.5 flex items-center gap-1">
                   <School className="h-3.5 w-3.5 text-blue-600 shrink-0" />
                   <span className="truncate">{school.name}</span>
                 </div>
-                <div className="text-[11px] text-slate-500 truncate">{school.address}</div>
+                <div className="text-xs text-slate-500 truncate">{school.address}</div>
               </div>
             </div>
           </div>
@@ -1106,7 +1248,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 <ShieldCheck className="h-4 w-4 text-emerald-600" />
                 Parental Consent &amp; Data Privacy
               </h3>
-              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+              <span className="text-xs font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
                 Granted
               </span>
             </div>
@@ -1116,7 +1258,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 • Notice <span className="font-mono">{student.parentalConsent.noticeVersion}</span>
               </div>
               {student.parentalConsent.grantedAt && (
-                <div className="text-[11px] text-slate-400">
+                <div className="text-xs text-slate-500">
                   Recorded on {new Date(student.parentalConsent.grantedAt).toLocaleDateString()}
                 </div>
               )}
@@ -1125,7 +1267,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmWithdraw(true)}
-                className="text-xs font-semibold text-rose-700 hover:text-rose-800 underline"
+                className="min-h-[44px] inline-flex items-center text-xs font-semibold text-rose-700 hover:text-rose-800 underline"
               >
                 Withdraw Parental Consent
               </button>
@@ -1139,7 +1281,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmWithdraw(false)}
-                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold"
+                    className="min-h-[44px] px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold"
                   >
                     Cancel
                   </button>
@@ -1153,7 +1295,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         withdrawnAt: Date.now(),
                       });
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold"
+                    className="min-h-[44px] px-3 py-2 rounded-lg bg-rose-600 text-white font-bold"
                   >
                     Confirm Withdrawal
                   </button>
@@ -1185,7 +1327,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         <div className="font-bold text-slate-900 capitalize">
                           {trp.type} Shift
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-xs text-slate-500 mt-0.5">
                           {att?.inTime
                             ? `In ${new Date(att.inTime).toLocaleTimeString([], {
                                 hour: '2-digit',
@@ -1200,7 +1342,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                             : ''}
                         </div>
                       </div>
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                      <span className="inline-flex items-center gap-1 text-xs font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
                         <ShieldCheck className="h-3 w-3" />
                         {att?.status}
                       </span>

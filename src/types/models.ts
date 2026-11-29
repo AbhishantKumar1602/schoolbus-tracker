@@ -22,8 +22,10 @@ export interface PortalSession {
   name: string;
   loginId: string;
   busId?: string;
+  busIds?: string[];
   driverId?: string;
   studentId?: string;
+  studentIds?: string[];
 }
 
 export interface AdminUser {
@@ -37,6 +39,7 @@ export interface AdminUser {
 export interface SchoolConfig {
   name: string;
   address: string;
+  phone?: string;
   lat: number;
   lng: number;
   morningWindowStart: string; // e.g. "05:00"
@@ -69,6 +72,7 @@ export interface Driver {
   policeVerificationDate?: string;
   medicalExpiry?: string;
   badgeNumber?: string;
+  trackingConsentAt?: number;
 }
 
 export interface Bus {
@@ -80,6 +84,12 @@ export interface Bus {
   transportLevelId: string;
   driverId?: string;
   routeId?: string;
+  attendantName?: string;
+  attendantPhone?: string;
+  fitnessExpiry?: string;
+  insuranceExpiry?: string;
+  pucExpiry?: string;
+  permitExpiry?: string;
   status: TripStatus;
   liveLocation?: {
     lat: number;
@@ -184,6 +194,16 @@ export interface Trip {
   attendance: Record<string, StudentTripAttendance>;
 }
 
+export interface TripAttendanceRecord extends StudentTripAttendance {
+  id: string; // `${tripId}_${studentId}`
+  tripId: string;
+  busId: string;
+  type: TripType;
+  tripStatus: TripStatus;
+  startedAt?: number;
+  endedAt?: number;
+}
+
 export interface AlertItem {
   id: string;
   busId: string;
@@ -191,4 +211,21 @@ export interface AlertItem {
   message: string;
   createdAt: number;
   resolved: boolean;
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  message: string;
+  busId?: string;
+  createdAt: number;
+  createdBy: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  actorRole?: string;
+  detail?: string;
+  createdAtMs?: number;
 }

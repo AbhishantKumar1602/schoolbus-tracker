@@ -41,6 +41,12 @@ export const BusesPage: React.FC = () => {
       transportLevelId: editingBus.transportLevelId || levels[0]?.id || '',
       driverId: editingBus.driverId || undefined,
       routeId: editingBus.routeId || undefined,
+      attendantName: editingBus.attendantName?.trim() || undefined,
+      attendantPhone: editingBus.attendantPhone?.trim() || undefined,
+      fitnessExpiry: editingBus.fitnessExpiry || undefined,
+      insuranceExpiry: editingBus.insuranceExpiry || undefined,
+      pucExpiry: editingBus.pucExpiry || undefined,
+      permitExpiry: editingBus.permitExpiry || undefined,
       status: editingBus.status || 'not_started',
       liveLocation: editingBus.liveLocation,
     });
@@ -107,7 +113,7 @@ export const BusesPage: React.FC = () => {
                 <span className="font-semibold text-slate-800">{lvl.name}</span>
                 <button
                   onClick={() => deleteLevel(lvl.id)}
-                  className="text-slate-400 hover:text-rose-600"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-rose-600"
                   aria-label={`Delete ${lvl.name}`}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -178,7 +184,7 @@ export const BusesPage: React.FC = () => {
                       setBusError('');
                       setEditingBus(bus);
                     }}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
                     aria-label="Edit bus"
                   >
                     <Edit2 className="h-4 w-4" />
@@ -189,7 +195,7 @@ export const BusesPage: React.FC = () => {
                       const res = await deleteBus(bus.id);
                       if (!res.ok) setBusError(res.error || 'Could not delete bus.');
                     }}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                     aria-label="Delete bus"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -199,14 +205,67 @@ export const BusesPage: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-xl p-2.5">
                 <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Driver</span>
+                  <span className="text-slate-500 block text-xs uppercase">Driver</span>
                   <span className="font-medium text-slate-800">{driver?.name || 'Unassigned'}</span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Route</span>
+                  <span className="text-slate-500 block text-xs uppercase">Route</span>
                   <span className="font-medium text-slate-800">{route?.name || 'Unassigned'}</span>
                 </div>
+                {(bus.attendantName || bus.attendantPhone) && (
+                  <div className="col-span-2 pt-1 border-t border-slate-200/70">
+                    <span className="text-slate-500 block text-xs uppercase">Attendant</span>
+                    <span className="font-medium text-slate-800">
+                      {bus.attendantName || 'Unnamed'}
+                      {bus.attendantPhone ? ` • ${bus.attendantPhone}` : ''}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {(() => {
+                const todayStr = new Date().toISOString().slice(0, 10);
+                const soonDate = new Date();
+                soonDate.setDate(soonDate.getDate() + 30);
+                const soonStr = soonDate.toISOString().slice(0, 10);
+                const docs: { label: string; date?: string }[] = [
+                  { label: 'Fitness', date: bus.fitnessExpiry },
+                  { label: 'Insurance', date: bus.insuranceExpiry },
+                  { label: 'PUC', date: bus.pucExpiry },
+                  { label: 'Permit', date: bus.permitExpiry },
+                ];
+                const expired = docs.filter((d) => d.date && d.date < todayStr);
+                const expiringSoon = docs.filter(
+                  (d) => d.date && d.date >= todayStr && d.date <= soonStr
+                );
+                const hasAny = docs.some((d) => Boolean(d.date));
+                if (!hasAny) return null;
+                return (
+                  <div className="flex flex-wrap gap-1.5">
+                    {expired.map((d) => (
+                      <span
+                        key={d.label}
+                        className="text-xs font-semibold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700"
+                      >
+                        {d.label} Expired ({d.date})
+                      </span>
+                    ))}
+                    {expiringSoon.map((d) => (
+                      <span
+                        key={d.label}
+                        className="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800"
+                      >
+                        {d.label} Expiring ({d.date})
+                      </span>
+                    ))}
+                    {expired.length === 0 && expiringSoon.length === 0 && (
+                      <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                        Docs Valid
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex items-center justify-between text-xs pt-1">
                 <span
@@ -342,6 +401,71 @@ export const BusesPage: React.FC = () => {
                     </option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Attendant Name</label>
+                <input
+                  type="text"
+                  value={editingBus.attendantName || ''}
+                  onChange={(e) => setEditingBus({ ...editingBus, attendantName: e.target.value })}
+                  placeholder="Optional"
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Attendant Phone</label>
+                <input
+                  type="tel"
+                  value={editingBus.attendantPhone || ''}
+                  onChange={(e) => setEditingBus({ ...editingBus, attendantPhone: e.target.value })}
+                  placeholder="10-digit phone"
+                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="pt-1 border-t border-slate-100 space-y-2">
+              <div className="text-xs font-semibold text-slate-700">Bus Document Expiry Dates</div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Fitness Expiry</label>
+                  <input
+                    type="date"
+                    value={editingBus.fitnessExpiry || ''}
+                    onChange={(e) => setEditingBus({ ...editingBus, fitnessExpiry: e.target.value })}
+                    className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Insurance Expiry</label>
+                  <input
+                    type="date"
+                    value={editingBus.insuranceExpiry || ''}
+                    onChange={(e) => setEditingBus({ ...editingBus, insuranceExpiry: e.target.value })}
+                    className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">PUC Expiry</label>
+                  <input
+                    type="date"
+                    value={editingBus.pucExpiry || ''}
+                    onChange={(e) => setEditingBus({ ...editingBus, pucExpiry: e.target.value })}
+                    className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Permit Expiry</label>
+                  <input
+                    type="date"
+                    value={editingBus.permitExpiry || ''}
+                    onChange={(e) => setEditingBus({ ...editingBus, permitExpiry: e.target.value })}
+                    className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
             </div>
 

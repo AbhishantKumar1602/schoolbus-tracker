@@ -42,8 +42,16 @@ export const DriversPage: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing?.name || !editing.phone) return;
-    const firstWord = editing.name.trim().toLowerCase().split(/\s+/)[0] || 'driver';
-    const fallbackLogin = `${firstWord}@${activeOrg.slug}.com`;
+    const firstWord =
+      editing.name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '') || 'driver';
+    const idSuffix = (editing.id || String(Date.now()))
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(-4);
+    const fallbackLogin = `${firstWord}.${idSuffix}@${activeOrg.slug}.portal.invalid`;
     await saveDriver(
       {
         id: editing.id || `drv-${Date.now()}`,
@@ -130,7 +138,7 @@ export const DriversPage: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-sm text-slate-900">{driver.name}</span>
                       <span
-                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                        className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
                           driver.active
                             ? 'bg-emerald-100 text-emerald-700'
                             : 'bg-slate-200 text-slate-600'
@@ -149,7 +157,7 @@ export const DriversPage: React.FC = () => {
                 <div className="flex items-center gap-1">
                   <button
                     onClick={() => toggleActive(driver)}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
                     title={driver.active ? 'Deactivate' : 'Activate'}
                   >
                     <Power className="h-4 w-4" />
@@ -159,7 +167,7 @@ export const DriversPage: React.FC = () => {
                       setPortalPassword('');
                       setEditing(driver);
                     }}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
                   >
                     <Edit2 className="h-4 w-4" />
                   </button>
@@ -169,7 +177,7 @@ export const DriversPage: React.FC = () => {
                       const res = await deleteDriver(driver.id);
                       if (!res.ok) setDriverError(res.error || 'Could not delete driver.');
                     }}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -178,7 +186,7 @@ export const DriversPage: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-xl p-2.5">
                 <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">License</span>
+                  <span className="text-slate-500 block text-xs uppercase">License</span>
                   <span className="font-mono text-slate-800">{driver.licenseNumber || 'N/A'}</span>
                   {driver.licenseExpiry &&
                     (() => {
@@ -188,40 +196,40 @@ export const DriversPage: React.FC = () => {
                       );
                       if (daysLeft < 0) {
                         return (
-                          <span className="block text-[10px] font-bold text-rose-600 mt-0.5">
+                          <span className="block text-xs font-bold text-rose-600 mt-0.5">
                             Expired ({driver.licenseExpiry})
                           </span>
                         );
                       }
                       if (daysLeft <= 60) {
                         return (
-                          <span className="block text-[10px] font-bold text-amber-600 mt-0.5">
+                          <span className="block text-xs font-bold text-amber-600 mt-0.5">
                             Expires in {daysLeft}d
                           </span>
                         );
                       }
                       return (
-                        <span className="block text-[10px] text-slate-400 mt-0.5">
+                        <span className="block text-xs text-slate-500 mt-0.5">
                           Exp: {driver.licenseExpiry}
                         </span>
                       );
                     })()}
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Assigned Bus</span>
+                  <span className="text-slate-500 block text-xs uppercase">Assigned Bus</span>
                   <span className="font-medium text-slate-800">
                     {bus?.busNumber || 'Unassigned'}
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[11px]">
+              <div className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1 text-slate-500">
                   <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
                   Police Verification
                 </span>
                 <span
-                  className={`font-bold uppercase text-[10px] px-2 py-0.5 rounded-full ${
+                  className={`font-bold uppercase text-xs px-2 py-0.5 rounded-full ${
                     driver.policeVerificationStatus === 'verified'
                       ? 'bg-emerald-100 text-emerald-700'
                       : driver.policeVerificationStatus === 'expired'

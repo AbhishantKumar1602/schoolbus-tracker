@@ -11,6 +11,14 @@
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
   }
+
+  @media (max-width: 640px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
 }
 
 /* Ensure Leaflet map tiles and controls stay below mobile modals/bottom sheets */

@@ -16,6 +16,7 @@ export const RoutesPage: React.FC = () => {
   const [editingSchool, setEditingSchool] = useState(false);
   const [schoolName, setSchoolName] = useState(school.name);
   const [schoolAddr, setSchoolAddr] = useState(school.address);
+  const [schoolPhone, setSchoolPhone] = useState(school.phone || '');
   const [morningStart, setMorningStart] = useState(school.morningWindowStart);
   const [morningEnd, setMorningEnd] = useState(school.morningWindowEnd);
   const [afternoonStart, setAfternoonStart] = useState(school.afternoonWindowStart);
@@ -106,6 +107,7 @@ export const RoutesPage: React.FC = () => {
       ...school,
       name: schoolName.trim() || school.name,
       address: schoolAddr.trim() || school.address,
+      phone: schoolPhone.trim() || undefined,
       morningWindowStart: morningStart || school.morningWindowStart,
       morningWindowEnd: morningEnd || school.morningWindowEnd,
       afternoonWindowStart: afternoonStart || school.afternoonWindowStart,
@@ -150,7 +152,10 @@ export const RoutesPage: React.FC = () => {
             </div>
             <div>
               <div className="text-sm font-extrabold text-slate-900">{school.name} (Fixed Drop)</div>
-              <div className="text-xs text-slate-500">{school.address}</div>
+              <div className="text-xs text-slate-500">
+                {school.address}
+                {school.phone ? ` • ${school.phone}` : ''}
+              </div>
               <div className="text-[11px] text-blue-700 font-medium mt-0.5">
                 Morning {school.morningWindowStart}–{school.morningWindowEnd} • Afternoon{' '}
                 {school.afternoonWindowStart}–{school.afternoonWindowEnd}
@@ -163,6 +168,7 @@ export const RoutesPage: React.FC = () => {
                 if (!editingSchool) {
                   setSchoolName(school.name);
                   setSchoolAddr(school.address);
+                  setSchoolPhone(school.phone || '');
                   setMorningStart(school.morningWindowStart);
                   setMorningEnd(school.morningWindowEnd);
                   setAfternoonStart(school.afternoonWindowStart);
@@ -189,7 +195,7 @@ export const RoutesPage: React.FC = () => {
 
         {editingSchool && (
           <form onSubmit={handleSaveSchoolDetails} className="space-y-2.5 pt-2 border-t border-slate-100">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <input
                 type="text"
                 value={schoolName}
@@ -202,6 +208,13 @@ export const RoutesPage: React.FC = () => {
                 value={schoolAddr}
                 onChange={(e) => setSchoolAddr(e.target.value)}
                 placeholder="Campus address"
+                className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
+              />
+              <input
+                type="tel"
+                value={schoolPhone}
+                onChange={(e) => setSchoolPhone(e.target.value)}
+                placeholder="School phone (for parents)"
                 className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
               />
             </div>
@@ -415,7 +428,7 @@ export const RoutesPage: React.FC = () => {
               </div>
 
               {activeRoute.stops.length === 0 ? (
-                <p className="text-xs text-slate-400 py-2">
+                <p className="text-xs text-slate-500 py-2">
                   No stops yet. Enter a stop name and click "Pin Stop on Map".
                 </p>
               ) : (
@@ -441,7 +454,7 @@ export const RoutesPage: React.FC = () => {
                       </div>
                       <button
                         onClick={() => removeStop(stop.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600"
+                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-rose-600"
                         aria-label={`Remove ${stop.name}`}
                       >
                         <Trash2 className="h-4 w-4" />

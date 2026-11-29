@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { cert, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
 import {
@@ -6,7 +7,7 @@ import {
   type UpdateRequest,
   type UserRecord,
 } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 
 type UserRole = 'super_admin' | 'admin' | 'driver' | 'student';
 
@@ -14,8 +15,43 @@ interface CustomClaims {
   role: UserRole;
   orgSlug: string | null;
   busId?: string;
+  busIds?: string[];
   driverId?: string;
   studentId?: string;
+  studentIds?: string[];
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+const TENANT_SUBCOLLECTIONS = [
+  'school',
+  'transportLevels',
+  'routes',
+  'buses',
+  'drivers',
+  'driverPublic',
+  'students',
+  'trips',
+  'tripAttendance',
+  'pickupRequests',
+  'alerts',
+  'auditLogs',
+];
+
+async function deleteCollectionInBatches(db: Firestore, colPath: string) {
+  const colRef = db.collection(colPath);
+  while (true) {
+    const snap = await colRef.limit(300).get();
+    if (snap.empty) break;
+    const batch = db.batch();
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
 }
 
 interface VercelReq extends IncomingMessage {
@@ -116,47 +152,63 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   // LEG-06: Optional AIS-140 Hardware GPS Telemetry Ingestion Webhook
   const telemetryKey = String(req.headers['x-telemetry-key'] || '').trim();
   if (telemetryKey) {
-    const expectedKey = process.env.AIS140_WEBHOOK_SECRET || '';
-    if (!expectedKey || telemetryKey !== expectedKey) {
-      return res.status(403).json({ error: 'Invalid AIS-140 telemetry key.' });
-    }
-    let payload: Record<string, unknown>;
     try {
-      payload = await parseJsonBody(req);
-    } catch {
-      return res.status(400).json({ error: 'Invalid JSON telemetry payload.' });
+      const expectedKey = process.env.AIS140_WEBHOOK_SECRET || '';
+      if (!expectedKey || !safeEqual(telemetryKey, expectedKey)) {
+        return res.status(403).json({ error: 'Invalid AIS-140 telemetry key.' });
+      }
+      let payload: Record<string, unknown>;
+      try {
+        payload = await parseJsonBody(req);
+      } catch {
+        return res.status(400).json({ error: 'Invalid JSON telemetry payload.' });
+      }
+      if (payload.timestamp !== undefined) {
+        const ts = Number(payload.timestamp);
+        if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 5 * 60 * 1000) {
+          return res.status(400).json({ error: 'Stale or invalid telemetry timestamp.' });
+        }
+      }
+      const orgSlug = sanitizeSlug(String(payload.orgSlug || ''));
+      const busId = String(payload.busId || '').trim();
+      const lat = Number(payload.lat);
+      const lng = Number(payload.lng);
+      const speedKmh = payload.speedKmh !== undefined ? Number(payload.speedKmh) : undefined;
+      if (
+        !orgSlug ||
+        !busId ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return res.status(400).json({ error: 'Valid orgSlug, busId, lat, and lng are required.' });
+      }
+      const busRef = db.collection('tenants').doc(orgSlug).collection('buses').doc(busId);
+      const busSnap = await busRef.get();
+      if (!busSnap.exists) {
+        return res.status(404).json({ error: 'Bus not found.' });
+      }
+      await busRef.update({
+        liveLocation: {
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+          updatedAt: Date.now(),
+          ...(speedKmh !== undefined && Number.isFinite(speedKmh)
+            ? { speedKmh: Math.max(0, Math.min(130, Math.round(speedKmh))) }
+            : {}),
+          gpsActive: true,
+          source: 'ais140_hardware',
+        },
+      });
+      return res.status(200).json({ ok: true, orgSlug, busId, source: 'ais140_hardware' });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Telemetry ingestion failed.',
+      });
     }
-    const orgSlug = sanitizeSlug(String(payload.orgSlug || ''));
-    const busId = String(payload.busId || '').trim();
-    const lat = Number(payload.lat);
-    const lng = Number(payload.lng);
-    const speedKmh = payload.speedKmh !== undefined ? Number(payload.speedKmh) : undefined;
-    if (
-      !orgSlug ||
-      !busId ||
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lng) ||
-      lat < -90 ||
-      lat > 90 ||
-      lng < -180 ||
-      lng > 180
-    ) {
-      return res.status(400).json({ error: 'Valid orgSlug, busId, lat, and lng are required.' });
-    }
-    const busRef = db.collection('tenants').doc(orgSlug).collection('buses').doc(busId);
-    await busRef.update({
-      liveLocation: {
-        lat: Number(lat.toFixed(6)),
-        lng: Number(lng.toFixed(6)),
-        updatedAt: Date.now(),
-        ...(speedKmh !== undefined && Number.isFinite(speedKmh)
-          ? { speedKmh: Math.max(0, Math.min(180, Math.round(speedKmh))) }
-          : {}),
-        gpsActive: true,
-        source: 'ais140_hardware',
-      },
-    });
-    return res.status(200).json({ ok: true, orgSlug, busId, source: 'ais140_hardware' });
   }
 
   const authHeader = String(req.headers.authorization || '');
@@ -187,13 +239,29 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
   try {
     if (action === 'bootstrapSuperAdmin') {
+      if (process.env.DISABLE_SUPER_ADMIN_BOOTSTRAP === 'true') {
+        return res.status(403).json({ error: 'Super Admin bootstrap is disabled.' });
+      }
       const providedSecret = String(body.secret || '');
       const expectedSecret = process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || '';
-      if (!expectedSecret || providedSecret !== expectedSecret) {
+      if (!expectedSecret || !safeEqual(providedSecret, expectedSecret)) {
         return res.status(403).json({ error: 'Invalid bootstrap secret.' });
+      }
+      const bootRef = db.collection('platformConfig').doc('bootstrap');
+      const bootSnap = await bootRef.get();
+      if (bootSnap.exists) {
+        const bootData = bootSnap.data() as { bootstrapped?: boolean; superAdminUid?: string };
+        if (bootData.bootstrapped && bootData.superAdminUid && bootData.superAdminUid !== decoded.uid) {
+          return res.status(403).json({ error: 'Super Admin has already been bootstrapped.' });
+        }
       }
       const claims: CustomClaims = { role: 'super_admin', orgSlug: null };
       await fbAuth.setCustomUserClaims(decoded.uid, claims);
+      await bootRef.set({
+        bootstrapped: true,
+        superAdminUid: decoded.uid,
+        bootstrappedAt: FieldValue.serverTimestamp(),
+      });
       return res.status(200).json({ ok: true, uid: decoded.uid, role: 'super_admin' });
     }
 
@@ -222,12 +290,24 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       let userRecord: UserRecord;
       try {
         userRecord = await fbAuth.getUserByEmail(adminEmail);
+        const existingClaims = (userRecord.customClaims || {}) as Partial<CustomClaims>;
+        if (
+          existingClaims.role === 'super_admin' ||
+          (existingClaims.orgSlug && existingClaims.orgSlug !== slug)
+        ) {
+          return res.status(403).json({
+            error: 'This email is already assigned to another school portal or Super Admin.',
+          });
+        }
         await fbAuth.updateUser(userRecord.uid, {
           displayName: adminName,
           password: adminPassword,
           disabled: false,
         });
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string })?.code !== 'auth/user-not-found') {
+          throw err;
+        }
         userRecord = await fbAuth.createUser({
           email: adminEmail,
           password: adminPassword,
@@ -314,21 +394,39 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           await fbAuth.updateUser(orgData.adminUid, { disabled: true }).catch(() => {});
           await fbAuth.revokeRefreshTokens(orgData.adminUid).catch(() => {});
         }
+        // Disable all drivers & students belonging to this school tenant
+        const [drvSnap, stuSnap] = await Promise.all([
+          db.collection('tenants').doc(slug).collection('drivers').get(),
+          db.collection('tenants').doc(slug).collection('students').get(),
+        ]);
+        const emailsToRevoke = new Set<string>();
+        drvSnap.forEach((d) => {
+          const u = String(d.data()?.username || '').trim().toLowerCase();
+          if (u.includes('@')) emailsToRevoke.add(u);
+        });
+        stuSnap.forEach((s) => {
+          const u = String(s.data()?.loginId || '').trim().toLowerCase();
+          if (u.includes('@')) emailsToRevoke.add(u);
+        });
+        for (const em of emailsToRevoke) {
+          try {
+            const uRec = await fbAuth.getUserByEmail(em);
+            if ((uRec.customClaims as Partial<CustomClaims> | undefined)?.orgSlug === slug) {
+              await fbAuth.updateUser(uRec.uid, { disabled: true });
+              await fbAuth.revokeRefreshTokens(uRec.uid);
+            }
+          } catch {
+            // ignore missing auth users
+          }
+        }
+        for (const sub of TENANT_SUBCOLLECTIONS) {
+          await deleteCollectionInBatches(db, `tenants/${slug}/${sub}`);
+        }
         const batch = db.batch();
         batch.delete(orgRef);
         batch.delete(db.collection('orgPublic').doc(slug));
+        batch.delete(db.collection('tenants').doc(slug));
         await batch.commit();
-        await db
-          .collection('tenants')
-          .doc(slug)
-          .collection('auditLogs')
-          .add({
-            action: 'deleteSchool',
-            actorUid: decoded.uid,
-            actorRole: callerRole,
-            targetSlug: slug,
-            createdAt: FieldValue.serverTimestamp(),
-          });
         return res.status(200).json({ ok: true, slug, subAction });
       }
 
@@ -434,6 +532,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       let passwordChanged = false;
       try {
         userRecord = await fbAuth.getUserByEmail(email);
+        const existingClaims = (userRecord.customClaims || {}) as Partial<CustomClaims>;
+        if (
+          existingClaims.role === 'super_admin' ||
+          (existingClaims.orgSlug && existingClaims.orgSlug !== orgSlug)
+        ) {
+          return res.status(403).json({
+            error: 'Cannot overwrite a user belonging to another school or Super Admin.',
+          });
+        }
         const updatePayload: UpdateRequest = {
           displayName: displayName || userRecord.displayName,
           disabled: !active,
@@ -443,7 +550,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           passwordChanged = true;
         }
         userRecord = await fbAuth.updateUser(userRecord.uid, updatePayload);
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string })?.code !== 'auth/user-not-found') {
+          throw err;
+        }
         if (!password || password.length < 6) {
           return res.status(400).json({ error: 'Initial password (min 6 chars) required.' });
         }
@@ -455,10 +565,35 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         });
       }
 
-      const claims: CustomClaims =
-        targetRole === 'driver'
-          ? { role: 'driver', orgSlug, driverId: entityId, ...(busId ? { busId } : {}) }
-          : { role: 'student', orgSlug, studentId: entityId, ...(busId ? { busId } : {}) };
+      let claims: CustomClaims;
+      if (targetRole === 'driver') {
+        claims = { role: 'driver', orgSlug, driverId: entityId, ...(busId ? { busId } : {}) };
+      } else {
+        // Multi-child support: collect all studentIds & busIds sharing this verified loginId
+        const stuSnap = await db
+          .collection('tenants')
+          .doc(orgSlug)
+          .collection('students')
+          .where('loginId', '==', email)
+          .get();
+        const studentIdsSet = new Set<string>([entityId]);
+        const busIdsSet = new Set<string>(busId ? [busId] : []);
+        stuSnap.forEach((docSnap) => {
+          studentIdsSet.add(docSnap.id);
+          const bId = docSnap.data()?.busId;
+          if (typeof bId === 'string' && bId) busIdsSet.add(bId);
+        });
+        const studentIds = Array.from(studentIdsSet);
+        const busIds = Array.from(busIdsSet);
+        claims = {
+          role: 'student',
+          orgSlug,
+          studentId: entityId,
+          studentIds,
+          ...(busId ? { busId } : {}),
+          ...(busIds.length > 0 ? { busIds } : {}),
+        };
+      }
 
       await fbAuth.setCustomUserClaims(userRecord.uid, claims);
       if (passwordChanged || !active) {
@@ -481,6 +616,62 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return res.status(200).json({ ok: true, uid: userRecord.uid, claims });
     }
 
+    if (action === 'syncBusClaims') {
+      const orgSlug = sanitizeSlug(String(body.orgSlug || ''));
+      if (callerRole !== 'admin' || callerOrgSlug !== orgSlug) {
+        return res.status(403).json({ error: 'School Admin privileges required for this school.' });
+      }
+      const targetEmail = String(body.email || '').trim().toLowerCase();
+      const targetRole = String(body.role || '') as 'driver' | 'student';
+      const busId = body.busId ? String(body.busId) : undefined;
+      if (!targetEmail || !['driver', 'student'].includes(targetRole)) {
+        return res.status(400).json({ error: 'email and role (driver|student) required.' });
+      }
+      try {
+        const userRecord = await fbAuth.getUserByEmail(targetEmail);
+        const existingClaims = (userRecord.customClaims || {}) as Partial<CustomClaims>;
+        if (existingClaims.orgSlug !== orgSlug || existingClaims.role === 'super_admin') {
+          return res.status(403).json({ error: 'Cannot sync claims for another school.' });
+        }
+        if (targetRole === 'driver') {
+          const nextClaims: CustomClaims = {
+            role: 'driver',
+            orgSlug,
+            driverId: existingClaims.driverId,
+            ...(busId ? { busId } : {}),
+          };
+          await fbAuth.setCustomUserClaims(userRecord.uid, nextClaims);
+        } else {
+          const stuSnap = await db
+            .collection('tenants')
+            .doc(orgSlug)
+            .collection('students')
+            .where('loginId', '==', targetEmail)
+            .get();
+          const studentIds: string[] = [];
+          const busIdsSet = new Set<string>();
+          stuSnap.forEach((docSnap) => {
+            studentIds.push(docSnap.id);
+            const bId = docSnap.data()?.busId;
+            if (typeof bId === 'string' && bId) busIdsSet.add(bId);
+          });
+          const busIds = Array.from(busIdsSet);
+          const nextClaims: CustomClaims = {
+            role: 'student',
+            orgSlug,
+            studentId: studentIds[0] || existingClaims.studentId,
+            studentIds,
+            ...(busIds[0] ? { busId: busIds[0] } : {}),
+            ...(busIds.length > 0 ? { busIds } : {}),
+          };
+          await fbAuth.setCustomUserClaims(userRecord.uid, nextClaims);
+        }
+      } catch {
+        // User may not have an Auth account yet
+      }
+      return res.status(200).json({ ok: true });
+    }
+
     if (action === 'revokeSchoolUser') {
       const orgSlug = sanitizeSlug(String(body.orgSlug || ''));
       if (callerRole !== 'admin' || callerOrgSlug !== orgSlug) {
@@ -490,14 +681,44 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       if (!email) {
         return res.status(400).json({ error: 'email is required.' });
       }
+      let keptForSibling = false;
       try {
         const userRecord = await fbAuth.getUserByEmail(email);
         const existingClaims = (userRecord.customClaims || {}) as Partial<CustomClaims>;
         if (existingClaims.orgSlug !== orgSlug) {
           return res.status(403).json({ error: 'Cannot revoke a user belonging to another school.' });
         }
-        await fbAuth.updateUser(userRecord.uid, { disabled: true });
-        await fbAuth.revokeRefreshTokens(userRecord.uid);
+        if (existingClaims.role === 'student') {
+          const remaining = await db
+            .collection('tenants')
+            .doc(orgSlug)
+            .collection('students')
+            .where('loginId', '==', email)
+            .get();
+          if (!remaining.empty) {
+            keptForSibling = true;
+            const studentIds = remaining.docs.map((d) => d.id);
+            const busIds = Array.from(
+              new Set(
+                remaining.docs
+                  .map((d) => d.data()?.busId)
+                  .filter((b): b is string => typeof b === 'string' && b.length > 0)
+              )
+            );
+            await fbAuth.setCustomUserClaims(userRecord.uid, {
+              role: 'student',
+              orgSlug,
+              studentId: studentIds[0],
+              studentIds,
+              ...(busIds[0] ? { busId: busIds[0] } : {}),
+              ...(busIds.length > 0 ? { busIds } : {}),
+            } satisfies CustomClaims);
+          }
+        }
+        if (!keptForSibling) {
+          await fbAuth.updateUser(userRecord.uid, { disabled: true });
+          await fbAuth.revokeRefreshTokens(userRecord.uid);
+        }
       } catch {
         // User may not exist in Auth yet
       }
@@ -506,21 +727,30 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         .doc(orgSlug)
         .collection('auditLogs')
         .add({
-          action: 'revokeSchoolUser',
+          action: keptForSibling ? 'refreshSiblingClaims' : 'revokeSchoolUser',
           actorUid: decoded.uid,
           actorRole: callerRole,
           targetEmail: email,
           createdAt: FieldValue.serverTimestamp(),
         });
-      return res.status(200).json({ ok: true });
+      return res.status(200).json({ ok: true, keptForSibling });
     }
 
     if (action === 'logAuditEvent') {
       const orgSlug = sanitizeSlug(String(body.orgSlug || ''));
-      if (callerRole !== 'admin' || callerOrgSlug !== orgSlug) {
+      const eventType = String(body.eventType || '').trim().slice(0, 64);
+      const CONSENT_EVENTS = new Set([
+        'grantParentalConsent',
+        'withdrawParentalConsent',
+        'grantDriverTrackingConsent',
+      ]);
+      const isConsentSelfLog =
+        CONSENT_EVENTS.has(eventType) &&
+        callerOrgSlug === orgSlug &&
+        (callerRole === 'student' || callerRole === 'driver');
+      if (!isConsentSelfLog && (callerRole !== 'admin' || callerOrgSlug !== orgSlug)) {
         return res.status(403).json({ error: 'School Admin privileges required for this school.' });
       }
-      const eventType = String(body.eventType || '').trim().slice(0, 64);
       const detail = String(body.detail || '').trim().slice(0, 300);
       if (!eventType) {
         return res.status(400).json({ error: 'eventType is required.' });
@@ -543,6 +773,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       const orgSlug = sanitizeSlug(String(body.orgSlug || ''));
       if (!callerRole || callerOrgSlug !== orgSlug || !['driver', 'admin'].includes(callerRole)) {
         return res.status(403).json({ error: 'Authorized school driver or admin required.' });
+      }
+      const reqBusId = body.busId ? String(body.busId) : undefined;
+      if (callerRole === 'driver' && decoded.busId && reqBusId && reqBusId !== decoded.busId) {
+        return res.status(403).json({ error: 'Driver can only escalate SOS for assigned bus.' });
       }
       const busNumber = String(body.busNumber || 'Bus').slice(0, 40);
       const driverName = String(body.driverName || 'Driver').slice(0, 80);
@@ -573,25 +807,34 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         });
 
       const webhookUrl = process.env.SOS_WEBHOOK_URL || '';
+      const webhookSecret = process.env.SOS_WEBHOOK_SECRET || '';
       let webhookSent = false;
       if (webhookUrl) {
         try {
+          const payloadStr = JSON.stringify({
+            event: 'SCHOOL_BUS_SOS',
+            schoolSlug: orgSlug,
+            schoolName: orgData.name || orgSlug,
+            adminEmail: orgData.adminEmail || '',
+            busNumber,
+            driverName,
+            message,
+            lat: Number.isFinite(lat) ? lat : null,
+            lng: Number.isFinite(lng) ? lng : null,
+            mapsUrl,
+            timestamp: new Date().toISOString(),
+          });
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (webhookSecret) {
+            headers['X-SOS-Signature'] = createHmac('sha256', webhookSecret)
+              .update(payloadStr)
+              .digest('hex');
+          }
           const resp = await fetch(webhookUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              event: 'SCHOOL_BUS_SOS',
-              schoolSlug: orgSlug,
-              schoolName: orgData.name || orgSlug,
-              adminEmail: orgData.adminEmail || '',
-              busNumber,
-              driverName,
-              message,
-              lat: Number.isFinite(lat) ? lat : null,
-              lng: Number.isFinite(lng) ? lng : null,
-              mapsUrl,
-              timestamp: new Date().toISOString(),
-            }),
+            headers,
+            body: payloadStr,
+            signal: AbortSignal.timeout(5000),
           });
           webhookSent = resp.ok;
         } catch {

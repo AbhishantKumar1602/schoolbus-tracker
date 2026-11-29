@@ -1,23 +1,26 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import {
-  createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
-  updateProfile,
 } from 'firebase/auth';
 import {
+  clearIndexedDbPersistence,
   collection,
   deleteDoc,
   doc,
+  documentId,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  terminate,
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { getDistanceKm } from '../utils/geo';
+import { getDistanceKm, getDistanceToRouteKm } from '../utils/geo';
 import { callAdminApi } from './adminApi';
 import { auth, db, isFirebaseConfigured } from './firebase';
 import {
@@ -36,7 +39,9 @@ import {
 import type {
   AdminUser,
   AlertItem,
+  Announcement,
   AttendanceStatus,
+  AuditLogEntry,
   Bus,
   Driver,
   Organization,
@@ -49,6 +54,7 @@ import type {
   StudentTripAttendance,
   TransportLevel,
   Trip,
+  TripAttendanceRecord,
   TripType,
 } from '../types/models';
 
@@ -75,15 +81,7 @@ interface LocalStorePayload {
   trips: Trip[];
   pickupRequests: PickupChangeRequest[];
   alerts: AlertItem[];
-}
-
-interface StoredAccount {
-  id: string;
-  name: string;
-  email: string;
-  password: string;
-  role: 'super_admin' | 'staff';
-  createdAt: number;
+  announcements?: Announcement[];
 }
 
 interface TransportContextValue {
@@ -104,6 +102,8 @@ interface TransportContextValue {
   trips: Trip[];
   pickupRequests: PickupChangeRequest[];
   alerts: AlertItem[];
+  announcements: Announcement[];
+  auditLogs: AuditLogEntry[];
   switchOrganization: (slug: string) => void;
   registerOrganization: (input: RegisterOrgInput) => Promise<void>;
   deleteOrganization: (slug: string) => Promise<void>;
@@ -111,8 +111,6 @@ interface TransportContextValue {
   resetSchoolAdminPassword: (slug: string, newPassword: string) => Promise<void>;
   loginPortal: (loginId: string, password: string) => Promise<PortalSession>;
   logoutPortal: () => Promise<void>;
-  loginAdmin: (email: string, password: string) => Promise<void>;
-  registerAdmin: (name: string, email: string, password: string) => Promise<void>;
   logoutAdmin: () => Promise<void>;
   updateSchool: (school: SchoolConfig) => Promise<void>;
   saveLevel: (level: TransportLevel) => Promise<void>;
@@ -127,6 +125,7 @@ interface TransportContextValue {
   bulkImportStudents: (items: Student[]) => Promise<{ imported: number }>;
   deleteStudent: (id: string) => Promise<void>;
   recordParentalConsent: (studentId: string, consent: ParentalConsentRecord) => Promise<void>;
+  recordDriverTrackingConsent: (driverId: string) => Promise<void>;
   submitPickupChangeRequest: (
     req: Omit<PickupChangeRequest, 'id' | 'status' | 'createdAt'>
   ) => Promise<void>;
@@ -151,6 +150,8 @@ interface TransportContextValue {
     lng: number
   ) => Promise<void>;
   resolveAlert: (id: string) => Promise<void>;
+  publishAnnouncement: (title: string, message: string, busId?: string) => Promise<void>;
+  deleteAnnouncement: (id: string) => Promise<void>;
   updateBusLiveLocation: (
     busId: string,
     lat: number,
@@ -201,6 +202,20 @@ function loadOrganizations(): Organization[] {
   const initial = [DEFAULT_ORG];
   localStorage.setItem(ORGS_STORAGE_KEY, JSON.stringify(initial));
   return initial;
+}
+
+function parseUrlSlug(): { isRoot: boolean; slug: string | null } {
+  try {
+    const rawPath = window.location.pathname.replace(/^\/+|\/+$/g, '');
+    const pathSeg = sanitizeSlug(rawPath.split('/')[0] || '');
+    if (pathSeg && pathSeg !== 'superadmin') return { isRoot: false, slug: pathSeg };
+    const params = new URLSearchParams(window.location.search);
+    const qOrg = sanitizeSlug(params.get('org') || '');
+    if (qOrg) return { isRoot: false, slug: qOrg };
+  } catch {
+    // ignore
+  }
+  return { isRoot: true, slug: null };
 }
 
 function parsePortalRoute(orgs: Organization[]): {
@@ -283,20 +298,6 @@ function getInitialTenantData(slug: string, orgName: string): LocalStorePayload 
   return initial;
 }
 
-function getTenantAdminAccounts(slug: string): StoredAccount[] {
-  const key = getTenantAccountsKey(slug);
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw) {
-      const parsed = JSON.parse(raw) as StoredAccount[];
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return [];
-}
-
 export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [organizations, setOrganizations] = useState<Organization[]>(() => loadOrganizations());
   const initialRoute = parsePortalRoute(organizations);
@@ -311,15 +312,35 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [authLoading, setAuthLoading] = useState(true);
   const [session, setSession] = useState<PortalSession | null>(null);
 
-  const [school, setSchool] = useState<SchoolConfig>(DEFAULT_SCHOOL);
-  const [levels, setLevels] = useState<TransportLevel[]>(SEED_LEVELS);
-  const [drivers, setDrivers] = useState<Driver[]>(SEED_DRIVERS);
-  const [buses, setBuses] = useState<Bus[]>(SEED_BUSES);
-  const [routes, setRoutes] = useState<Route[]>(SEED_ROUTES);
-  const [students, setStudents] = useState<Student[]>(SEED_STUDENTS);
-  const [trips, setTrips] = useState<Trip[]>(SEED_TRIPS);
-  const [pickupRequests, setPickupRequests] = useState<PickupChangeRequest[]>(SEED_PICKUP_REQUESTS);
-  const [alerts, setAlerts] = useState<AlertItem[]>(SEED_ALERTS);
+  const [school, setSchool] = useState<SchoolConfig>(() =>
+    isFirebaseConfigured ? createBlankSchoolConfig('', '') : DEFAULT_SCHOOL
+  );
+  const [levels, setLevels] = useState<TransportLevel[]>(() =>
+    isFirebaseConfigured ? [] : SEED_LEVELS
+  );
+  const [drivers, setDrivers] = useState<Driver[]>(() =>
+    isFirebaseConfigured ? [] : SEED_DRIVERS
+  );
+  const [buses, setBuses] = useState<Bus[]>(() =>
+    isFirebaseConfigured ? [] : SEED_BUSES
+  );
+  const [routes, setRoutes] = useState<Route[]>(() =>
+    isFirebaseConfigured ? [] : SEED_ROUTES
+  );
+  const [students, setStudents] = useState<Student[]>(() =>
+    isFirebaseConfigured ? [] : SEED_STUDENTS
+  );
+  const [trips, setTrips] = useState<Trip[]>(() =>
+    isFirebaseConfigured ? [] : SEED_TRIPS
+  );
+  const [pickupRequests, setPickupRequests] = useState<PickupChangeRequest[]>(() =>
+    isFirebaseConfigured ? [] : SEED_PICKUP_REQUESTS
+  );
+  const [alerts, setAlerts] = useState<AlertItem[]>(() =>
+    isFirebaseConfigured ? [] : SEED_ALERTS
+  );
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   const channelRef = React.useRef<BroadcastChannel | null>(null);
   const syncVersionRef = React.useRef<number>(0);
@@ -426,23 +447,43 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return () => unsub();
     }
 
-    // Unauthenticated, Driver, or Student: read ONLY non-PII `orgPublic` metadata
+    // Unauthenticated, Driver, or Student: get ONLY non-PII `orgPublic/{slug}` for the current URL
+    const urlInfo = parseUrlSlug();
+    if (urlInfo.isRoot || !urlInfo.slug) return;
+    const targetSlug = urlInfo.slug;
     const unsub = onSnapshot(
-      collection(firestore, 'orgPublic'),
+      doc(firestore, 'orgPublic', targetSlug),
       (snap) => {
-        if (snap.empty) return;
-        const publicOrgs: Organization[] = snap.docs.map((d) => {
-          const data = d.data() as { id?: string; slug: string; name: string; status?: 'active' | 'suspended' };
-          return {
-            id: data.id || `org-${data.slug}`,
-            slug: data.slug,
-            name: data.name,
-            adminEmail: '',
-            status: data.status || 'active',
-            createdAt: 0,
-          };
+        if (!snap.exists()) {
+          setIsRootPortal(false);
+          setUnknownSchoolSlug(targetSlug);
+          return;
+        }
+        const data = snap.data() as {
+          id?: string;
+          slug: string;
+          name: string;
+          status?: 'active' | 'suspended';
+        };
+        const orgItem: Organization = {
+          id: data.id || `org-${data.slug}`,
+          slug: data.slug,
+          name: data.name,
+          adminEmail: '',
+          status: data.status || 'active',
+          createdAt: 0,
+        };
+        setOrganizations((prev) => {
+          const exists = prev.some((x) => x.slug === orgItem.slug);
+          const next = exists
+            ? prev.map((x) => (x.slug === orgItem.slug ? { ...x, ...orgItem } : x))
+            : [...prev, orgItem];
+          localStorage.setItem(ORGS_STORAGE_KEY, JSON.stringify(next));
+          return next;
         });
-        applyCloudOrgs(publicOrgs);
+        setIsRootPortal(false);
+        setUnknownSchoolSlug(null);
+        setActiveOrgSlug(orgItem.slug);
       },
       () => {}
     );
@@ -500,15 +541,27 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               !isRootPortal &&
               claimOrgSlug === activeOrgSlug
             ) {
+              const busIds = Array.isArray(token.claims.busIds)
+                ? (token.claims.busIds as string[])
+                : token.claims.busId
+                ? [String(token.claims.busId)]
+                : undefined;
+              const studentIds = Array.isArray(token.claims.studentIds)
+                ? (token.claims.studentIds as string[])
+                : token.claims.studentId
+                ? [String(token.claims.studentId)]
+                : undefined;
               setSession({
                 role: claimRole,
                 orgSlug: activeOrgSlug,
                 id: fbUser.uid,
                 name: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
                 loginId: fbUser.email || '',
-                busId: (token.claims.busId as string | undefined) || undefined,
+                busId: (token.claims.busId as string | undefined) || busIds?.[0],
+                busIds,
                 driverId: (token.claims.driverId as string | undefined) || undefined,
-                studentId: (token.claims.studentId as string | undefined) || undefined,
+                studentId: (token.claims.studentId as string | undefined) || studentIds?.[0],
+                studentIds,
               });
               setAuthLoading(false);
               return;
@@ -614,6 +667,8 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setTrips([]);
         setPickupRequests([]);
         setAlerts([]);
+        setAnnouncements([]);
+        setAuditLogs([]);
         return;
       }
 
@@ -634,6 +689,17 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           },
           () => {}
         ),
+        onSnapshot(
+          query(tCol('announcements'), orderBy('createdAt', 'desc'), limit(20)),
+          (snap) => {
+            setAnnouncements(
+              snap.docs
+                .map((d) => d.data() as Announcement)
+                .sort((a, b) => b.createdAt - a.createdAt)
+            );
+          },
+          () => {}
+        ),
       ];
 
       if (session.role === 'admin') {
@@ -650,26 +716,60 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           onSnapshot(tCol('students'), (snap) => {
             setStudents(snap.docs.map((d) => d.data() as Student));
           }, () => {}),
-          onSnapshot(tCol('trips'), (snap) => {
+          onSnapshot(query(tCol('trips'), limit(40)), (snap) => {
             setTrips(snap.docs.map((d) => d.data() as Trip));
           }, () => {}),
-          onSnapshot(tCol('pickupRequests'), (snap) => {
+          onSnapshot(query(tCol('pickupRequests'), limit(50)), (snap) => {
             setPickupRequests(
               snap.docs
                 .map((d) => d.data() as PickupChangeRequest)
                 .sort((a, b) => b.createdAt - a.createdAt)
             );
           }, () => {}),
-          onSnapshot(tCol('alerts'), (snap) => {
+          onSnapshot(query(tCol('alerts'), orderBy('createdAt', 'desc'), limit(40)), (snap) => {
             setAlerts(
               snap.docs
                 .map((d) => d.data() as AlertItem)
                 .sort((a, b) => b.createdAt - a.createdAt)
             );
+          }, () => {}),
+          onSnapshot(query(tCol('auditLogs'), orderBy('createdAt', 'desc'), limit(40)), (snap) => {
+            setAuditLogs(
+              snap.docs.map((d) => {
+                const data = d.data() as {
+                  action?: string;
+                  actorRole?: string;
+                  detail?: string;
+                  message?: string;
+                  busNumber?: string;
+                  createdAt?: { toMillis?: () => number } | number;
+                  createdAtMs?: number;
+                };
+                const createdAtMs =
+                  typeof data.createdAtMs === 'number'
+                    ? data.createdAtMs
+                    : typeof data.createdAt === 'number'
+                    ? data.createdAt
+                    : data.createdAt && typeof data.createdAt.toMillis === 'function'
+                    ? data.createdAt.toMillis()
+                    : undefined;
+                return {
+                  id: d.id,
+                  action: data.action || 'event',
+                  actorRole: data.actorRole,
+                  detail:
+                    data.detail ||
+                    data.message ||
+                    (data.busNumber ? `Bus ${data.busNumber}` : undefined),
+                  createdAtMs,
+                } satisfies AuditLogEntry;
+              })
+            );
           }, () => {})
         );
       } else if (session.role === 'driver') {
         setPickupRequests([]);
+        setAuditLogs([]);
         if (session.driverId) {
           unsubs.push(
             onSnapshot(tDoc('drivers', session.driverId), (snap) => {
@@ -688,12 +788,37 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               () => {}
             ),
             onSnapshot(
-              query(tCol('trips'), where('busId', '==', session.busId)),
+              query(tCol('trips'), where('busId', '==', session.busId), limit(25)),
               (snap) => setTrips(snap.docs.map((d) => d.data() as Trip)),
               () => {}
             ),
             onSnapshot(
-              query(tCol('alerts'), where('busId', '==', session.busId)),
+              query(tCol('tripAttendance'), where('busId', '==', session.busId), limit(100)),
+              (snap) => {
+                const attRecords = snap.docs.map((d) => d.data() as TripAttendanceRecord);
+                if (attRecords.length === 0) return;
+                setTrips((prev) =>
+                  prev.map((trp) => {
+                    const matching = attRecords.filter((r) => r.tripId === trp.id);
+                    if (matching.length === 0) return trp;
+                    const merged = { ...trp.attendance };
+                    matching.forEach((r) => {
+                      // Merge parent absent/waiting updates if trip is running
+                      if (trp.status === 'running' && (r.status === 'absent' || r.status === 'waiting')) {
+                        const cur = merged[r.studentId];
+                        if (!cur || cur.status === 'waiting' || cur.status === 'absent') {
+                          merged[r.studentId] = { studentId: r.studentId, status: r.status };
+                        }
+                      }
+                    });
+                    return { ...trp, attendance: merged };
+                  })
+                );
+              },
+              () => {}
+            ),
+            onSnapshot(
+              query(tCol('alerts'), where('busId', '==', session.busId), limit(25)),
               (snap) =>
                 setAlerts(
                   snap.docs
@@ -710,34 +835,28 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setAlerts([]);
         }
       } else if (session.role === 'student') {
-        // Parent/Student: strictly own child(ren) matched by verified email or studentId, own ACTIVE bus only
-        if (session.loginId) {
+        setAuditLogs([]);
+        // Parent/Student: strictly own child(ren) matched by server-assigned studentIds claim, own ACTIVE bus(es) only
+        const studentIds = session.studentIds?.length
+          ? session.studentIds.slice(0, 10)
+          : session.studentId
+          ? [session.studentId]
+          : [];
+        const busIds = session.busIds?.length
+          ? session.busIds.slice(0, 10)
+          : session.busId
+          ? [session.busId]
+          : [];
+
+        if (studentIds.length > 0) {
           unsubs.push(
             onSnapshot(
-              query(tCol('students'), where('loginId', '==', session.loginId)),
-              (snap) => {
-                if (!snap.empty) {
-                  setStudents(snap.docs.map((d) => d.data() as Student));
-                }
-              },
+              query(tCol('students'), where(documentId(), 'in', studentIds)),
+              (snap) => setStudents(snap.docs.map((d) => d.data() as Student)),
               () => {}
-            )
-          );
-        }
-        if (session.studentId) {
-          unsubs.push(
-            onSnapshot(tDoc('students', session.studentId), (snap) => {
-              if (snap.exists()) {
-                const own = snap.data() as Student;
-                setStudents((prev) =>
-                  prev.some((x) => x.id === own.id)
-                    ? prev.map((x) => (x.id === own.id ? own : x))
-                    : [...prev, own]
-                );
-              }
-            }, () => {}),
+            ),
             onSnapshot(
-              query(tCol('pickupRequests'), where('studentId', '==', session.studentId)),
+              query(tCol('pickupRequests'), where('studentId', 'in', studentIds), limit(25)),
               (snap) =>
                 setPickupRequests(
                   snap.docs
@@ -745,22 +864,65 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     .sort((a, b) => b.createdAt - a.createdAt)
                 ),
               () => {}
+            ),
+            onSnapshot(
+              query(tCol('tripAttendance'), where('studentId', 'in', studentIds), limit(40)),
+              (snap) => {
+                const byTrip = new Map<string, Trip>();
+                snap.docs.forEach((d) => {
+                  const rec = d.data() as TripAttendanceRecord;
+                  const existing = byTrip.get(rec.tripId);
+                  const attEntry: StudentTripAttendance = {
+                    studentId: rec.studentId,
+                    status: rec.status,
+                    ...(rec.inTime !== undefined ? { inTime: rec.inTime } : {}),
+                    ...(rec.inLat !== undefined ? { inLat: rec.inLat } : {}),
+                    ...(rec.inLng !== undefined ? { inLng: rec.inLng } : {}),
+                    ...(rec.outTime !== undefined ? { outTime: rec.outTime } : {}),
+                    ...(rec.outLat !== undefined ? { outLat: rec.outLat } : {}),
+                    ...(rec.outLng !== undefined ? { outLng: rec.outLng } : {}),
+                  };
+                  if (existing) {
+                    existing.attendance[rec.studentId] = attEntry;
+                  } else {
+                    byTrip.set(rec.tripId, {
+                      id: rec.tripId,
+                      busId: rec.busId,
+                      driverId: '',
+                      routeId: '',
+                      type: rec.type,
+                      status: rec.tripStatus,
+                      startedAt: rec.startedAt,
+                      endedAt: rec.endedAt,
+                      safetyConfirmed: rec.tripStatus === 'ended',
+                      attendance: { [rec.studentId]: attEntry },
+                    });
+                  }
+                });
+                setTrips(Array.from(byTrip.values()));
+              },
+              () => {}
             )
           );
+        } else {
+          setStudents([]);
+          setPickupRequests([]);
+          setTrips([]);
         }
-        if (session.busId) {
+
+        if (busIds.length > 0) {
           unsubs.push(
             onSnapshot(
               query(
                 tCol('buses'),
-                where('id', '==', session.busId),
+                where('id', 'in', busIds),
                 where('status', '==', 'running')
               ),
               (snap) => setBuses(snap.docs.map((d) => d.data() as Bus)),
               () => {}
             ),
             onSnapshot(
-              query(tCol('driverPublic'), where('assignedBusId', '==', session.busId)),
+              query(tCol('driverPublic'), where('assignedBusId', 'in', busIds)),
               (snap) =>
                 setDrivers(
                   snap.docs.map((d) => {
@@ -787,12 +949,12 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               () => {}
             ),
             onSnapshot(
-              query(tCol('trips'), where('busId', '==', session.busId)),
-              (snap) => setTrips(snap.docs.map((d) => d.data() as Trip)),
-              () => {}
-            ),
-            onSnapshot(
-              query(tCol('alerts'), where('busId', '==', session.busId)),
+              query(
+                tCol('alerts'),
+                where('busId', 'in', busIds),
+                where('resolved', '==', false),
+                limit(20)
+              ),
               (snap) =>
                 setAlerts(
                   snap.docs
@@ -805,7 +967,6 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         } else {
           setBuses([]);
           setDrivers([]);
-          setTrips([]);
           setAlerts([]);
         }
       }
@@ -822,6 +983,8 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setTrips(p.trips || []);
         setPickupRequests(p.pickupRequests || []);
         setAlerts(p.alerts);
+        setAnnouncements(p.announcements || []);
+        setAuditLogs([]);
       };
 
       const data = getInitialTenantData(activeOrgSlug, activeOrg.name);
@@ -887,8 +1050,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     session?.role,
     session?.orgSlug,
     session?.busId,
+    session?.busIds?.join(','),
     session?.driverId,
     session?.studentId,
+    session?.studentIds?.join(','),
   ]);
 
   const currentLocalPayload = useCallback(
@@ -902,9 +1067,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       trips,
       pickupRequests,
       alerts,
+      announcements,
       ...overrides,
     }),
-    [school, levels, drivers, buses, routes, students, trips, pickupRequests, alerts]
+    [school, levels, drivers, buses, routes, students, trips, pickupRequests, alerts, announcements]
   );
 
   const switchOrganization = (slug: string) => {
@@ -1112,15 +1278,28 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       throw new Error(`"${activeOrg.name}" is currently suspended. Contact Main Super Admin.`);
     }
 
+    const busIds = Array.isArray(token.claims.busIds)
+      ? (token.claims.busIds as string[])
+      : token.claims.busId
+      ? [String(token.claims.busId)]
+      : undefined;
+    const studentIds = Array.isArray(token.claims.studentIds)
+      ? (token.claims.studentIds as string[])
+      : token.claims.studentId
+      ? [String(token.claims.studentId)]
+      : undefined;
+
     const verifiedSession: PortalSession = {
       role: claimRole,
       orgSlug: activeOrgSlug,
       id: cred.user.uid,
       name: cred.user.displayName || cleanId.split('@')[0],
       loginId: cleanId,
-      busId: (token.claims.busId as string | undefined) || undefined,
+      busId: (token.claims.busId as string | undefined) || busIds?.[0],
+      busIds,
       driverId: (token.claims.driverId as string | undefined) || undefined,
-      studentId: (token.claims.studentId as string | undefined) || undefined,
+      studentId: (token.claims.studentId as string | undefined) || studentIds?.[0],
+      studentIds,
     };
     setSession(verifiedSession);
     return verifiedSession;
@@ -1130,52 +1309,23 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (isFirebaseConfigured && auth) {
       await signOut(auth).catch(() => {});
     }
-    localStorage.removeItem(PORTAL_SESSION_KEY);
+    try {
+      Object.keys(localStorage)
+        .filter((k) => k.startsWith('schoolbus_'))
+        .forEach((k) => localStorage.removeItem(k));
+    } catch {
+      localStorage.removeItem(PORTAL_SESSION_KEY);
+    }
     setSession(null);
-  };
-
-  const loginAdmin = async (email: string, password: string) => {
-    await loginPortal(email, password);
-  };
-
-  const registerAdmin = async (name: string, email: string, password: string) => {
-    const cleanEmail = email.trim().toLowerCase();
-    if (isFirebaseConfigured && auth && db) {
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-      await updateProfile(cred.user, { displayName: name.trim() });
-      await setDoc(doc(db, 'tenants', activeOrgSlug, 'admins', cred.user.uid), {
-        id: cred.user.uid,
-        name: name.trim(),
-        email: cleanEmail,
-        role: 'staff',
-        createdAt: Date.now(),
-      });
-      return;
+    if (isFirebaseConfigured && db) {
+      try {
+        await terminate(db);
+        await clearIndexedDbPersistence(db);
+      } catch {
+        // ignore if another tab holds persistence
+      }
+      window.location.reload();
     }
-    const accounts = getTenantAdminAccounts(activeOrgSlug);
-    if (accounts.some((a) => a.email.toLowerCase() === cleanEmail)) {
-      throw new Error('An admin account with this email already exists.');
-    }
-    const nextAccount: StoredAccount = {
-      id: `adm-${Date.now()}`,
-      name: name.trim(),
-      email: cleanEmail,
-      password: '',
-      role: 'staff',
-      createdAt: Date.now(),
-    };
-    localStorage.setItem(
-      getTenantAccountsKey(activeOrgSlug),
-      JSON.stringify([...accounts, nextAccount])
-    );
-    const admSession: PortalSession = {
-      role: 'admin',
-      orgSlug: activeOrgSlug,
-      id: nextAccount.id,
-      name: nextAccount.name,
-      loginId: nextAccount.email,
-    };
-    setSession(admSession);
   };
 
   const logoutAdmin = logoutPortal;
@@ -1313,7 +1463,31 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       await Promise.all([
         ...nextBuses.map((b) => setDoc(tenantDoc('buses', b.id), b)),
         ...nextDrivers.map((d) => setDoc(tenantDoc('drivers', d.id), d)),
+        ...nextDrivers.map((d) =>
+          setDoc(tenantDoc('driverPublic', d.id), {
+            id: d.id,
+            name: d.name,
+            phone: d.phone,
+            assignedBusId: d.assignedBusId || null,
+          })
+        ),
       ]);
+      if (auth?.currentUser) {
+        const changedDrivers = nextDrivers.filter((d) => {
+          const prev = drivers.find((x) => x.id === d.id);
+          return prev?.assignedBusId !== d.assignedBusId && d.username?.includes('@');
+        });
+        await Promise.all(
+          changedDrivers.map((d) =>
+            callAdminApi('syncBusClaims', {
+              orgSlug: activeOrgSlug,
+              role: 'driver',
+              email: d.username,
+              busId: d.assignedBusId || '',
+            }).catch(() => {})
+          )
+        );
+      }
       return { ok: true };
     }
     setBuses(nextBuses);
@@ -1487,7 +1661,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ...affectedTrips.map((t) => {
           const nextAtt = { ...t.attendance };
           delete nextAtt[id];
-          return setDoc(tenantDoc('trips', t.id), { ...t, attendance: nextAtt }).catch(() => {});
+          return Promise.all([
+            setDoc(tenantDoc('trips', t.id), { ...t, attendance: nextAtt }).catch(() => {}),
+            deleteDoc(tenantDoc('tripAttendance', `${t.id}_${id}`)).catch(() => {}),
+          ]);
         }),
       ]);
       if (auth?.currentUser && target?.loginId?.includes('@')) {
@@ -1524,6 +1701,14 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const recordParentalConsent = async (studentId: string, consent: ParentalConsentRecord) => {
     if (isFirebaseConfigured && db) {
       await updateDoc(tenantDoc('students', studentId), { parentalConsent: consent });
+      if (auth?.currentUser) {
+        callAdminApi('logAuditEvent', {
+          orgSlug: activeOrgSlug,
+          eventType:
+            consent.status === 'withdrawn' ? 'withdrawParentalConsent' : 'grantParentalConsent',
+          detail: `Student ${studentId} consent ${consent.status} (${consent.noticeVersion})`,
+        }).catch(() => {});
+      }
       return;
     }
     const next = students.map((s) =>
@@ -1531,6 +1716,17 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     );
     setStudents(next);
     persistLocal(currentLocalPayload({ students: next }));
+  };
+
+  const recordDriverTrackingConsent = async (driverId: string) => {
+    const now = Date.now();
+    if (isFirebaseConfigured && db && auth?.currentUser) {
+      callAdminApi('logAuditEvent', {
+        orgSlug: activeOrgSlug,
+        eventType: 'grantDriverTrackingConsent',
+        detail: `Driver ${driverId} accepted On-Duty GPS notice at ${new Date(now).toISOString()}`,
+      }).catch(() => {});
+    }
   };
 
   const submitPickupChangeRequest = async (
@@ -1650,6 +1846,20 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         serverStartedAt: serverTimestamp(),
         serverUpdatedAt: serverTimestamp(),
       });
+      await Promise.all(
+        routeStudents.map((s) =>
+          setDoc(tenantDoc('tripAttendance', `${newTrip.id}_${s.id}`), {
+            id: `${newTrip.id}_${s.id}`,
+            tripId: newTrip.id,
+            busId,
+            studentId: s.id,
+            type,
+            tripStatus: 'running',
+            startedAt: newTrip.startedAt,
+            status: 'waiting',
+          } satisfies TripAttendanceRecord)
+        )
+      );
       await updateDoc(tenantDoc('buses', updatedBus.id), {
         status: updatedBus.status,
         liveLocation: updatedBus.liveLocation,
@@ -1705,10 +1915,29 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
 
     if (isFirebaseConfigured && db) {
-      await setDoc(tenantDoc('trips', tripId), {
-        ...updatedTrip,
-        serverUpdatedAt: serverTimestamp(),
-      });
+      const attDoc: TripAttendanceRecord = {
+        ...updatedAtt,
+        id: `${tripId}_${studentId}`,
+        tripId,
+        busId: trip.busId,
+        type: trip.type,
+        tripStatus: trip.status,
+        ...(trip.startedAt !== undefined ? { startedAt: trip.startedAt } : {}),
+        ...(trip.endedAt !== undefined ? { endedAt: trip.endedAt } : {}),
+      };
+      if (session?.role === 'student') {
+        // Parent writes ONLY to isolated tripAttendance doc (never overwrites other students' attendance)
+        await setDoc(tenantDoc('tripAttendance', `${tripId}_${studentId}`), attDoc);
+      } else {
+        // Atomic field update prevents concurrent driver/parent lost-update overwrites
+        await Promise.all([
+          updateDoc(tenantDoc('trips', tripId), {
+            [`attendance.${studentId}`]: updatedAtt,
+            serverUpdatedAt: serverTimestamp(),
+          }),
+          setDoc(tenantDoc('tripAttendance', `${tripId}_${studentId}`), attDoc),
+        ]);
+      }
       return;
     }
     const nextTrips = upsertLocal(trips, updatedTrip);
@@ -1746,6 +1975,21 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         serverEndedAt: serverTimestamp(),
         serverUpdatedAt: serverTimestamp(),
       });
+      await Promise.all(
+        Object.values(updatedTrip.attendance).map((att) =>
+          setDoc(tenantDoc('tripAttendance', `${tripId}_${att.studentId}`), {
+            ...att,
+            id: `${tripId}_${att.studentId}`,
+            tripId,
+            busId: updatedTrip.busId,
+            type: updatedTrip.type,
+            tripStatus: 'ended',
+            ...(updatedTrip.startedAt !== undefined ? { startedAt: updatedTrip.startedAt } : {}),
+            endedAt: updatedTrip.endedAt,
+            ttlExpiresAt,
+          }).catch(() => {})
+        )
+      );
       if (updatedBus) {
         await updateDoc(tenantDoc('buses', updatedBus.id), {
           status: updatedBus.status,
@@ -1797,6 +2041,24 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ...nextStudents.map((s) => setDoc(tenantDoc('students', s.id), s)),
         ...nextTrips.map((t) => setDoc(tenantDoc('trips', t.id), t)),
       ]);
+      if (auth?.currentUser) {
+        const affectedEmails = Array.from(
+          new Set(
+            nextStudents
+              .filter((s) => s.routeId === routeId && s.loginId?.includes('@'))
+              .map((s) => s.loginId!.trim().toLowerCase())
+          )
+        );
+        await Promise.all(
+          affectedEmails.map((email) =>
+            callAdminApi('syncBusClaims', {
+              orgSlug: activeOrgSlug,
+              role: 'student',
+              email,
+            }).catch(() => {})
+          )
+        );
+      }
       return;
     }
 
@@ -1839,6 +2101,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (type === 'sos' && auth?.currentUser) {
         callAdminApi('notifySos', {
           orgSlug: activeOrgSlug,
+          busId,
           busNumber: bus?.busNumber || 'Bus',
           driverName,
           message: alert.message,
@@ -1873,6 +2136,37 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const next = upsertLocal(alerts, updated);
     setAlerts(next);
     persistLocal(currentLocalPayload({ alerts: next }));
+  };
+
+  const publishAnnouncement = async (title: string, message: string, busId?: string) => {
+    const cleanTitle = title.trim();
+    const cleanMessage = message.trim();
+    if (!cleanTitle || !cleanMessage) return;
+    const ann: Announcement = {
+      id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: cleanTitle,
+      message: cleanMessage,
+      ...(busId ? { busId } : {}),
+      createdAt: Date.now(),
+      createdBy: session?.name || 'Admin',
+    };
+    if (isFirebaseConfigured && db) {
+      await setDoc(tenantDoc('announcements', ann.id), ann);
+      return;
+    }
+    const next = [ann, ...announcements];
+    setAnnouncements(next);
+    persistLocal(currentLocalPayload({ announcements: next }));
+  };
+
+  const deleteAnnouncement = async (id: string) => {
+    if (isFirebaseConfigured && db) {
+      await deleteDoc(tenantDoc('announcements', id));
+      return;
+    }
+    const next = announcements.filter((a) => a.id !== id);
+    setAnnouncements(next);
+    persistLocal(currentLocalPayload({ announcements: next }));
   };
 
   const updateBusLiveLocation = async (
@@ -1933,16 +2227,15 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         overspeedSinceRef.current.delete(busId);
       }
 
-      // 2) Route deviation (>500m from nearest route stop / campus for >30s)
+      // 2) Route deviation (>500m from route corridor segments for >30s)
       const busRoute = routes.find((r) => r.id === target.routeId);
+      const sortedStops = (busRoute?.stops || []).slice().sort((a, b) => a.order - b.order);
       const routePoints: { lat: number; lng: number }[] = [
+        ...sortedStops.map((sp) => ({ lat: sp.lat, lng: sp.lng })),
         { lat: school.lat, lng: school.lng },
-        ...(busRoute?.stops.map((sp) => ({ lat: sp.lat, lng: sp.lng })) || []),
       ];
       if (routePoints.length > 1) {
-        const minDistKm = Math.min(
-          ...routePoints.map((pt) => getDistanceKm(lat, lng, pt.lat, pt.lng))
-        );
+        const minDistKm = getDistanceToRouteKm(lat, lng, routePoints);
         if (minDistKm > 0.5) {
           const offSince = offRouteSinceRef.current.get(busId) ?? nowMs;
           if (!offRouteSinceRef.current.has(busId)) offRouteSinceRef.current.set(busId, offSince);
@@ -2056,6 +2349,8 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         trips,
         pickupRequests,
         alerts,
+        announcements,
+        auditLogs,
         switchOrganization,
         registerOrganization,
         deleteOrganization,
@@ -2063,8 +2358,6 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resetSchoolAdminPassword,
         loginPortal,
         logoutPortal,
-        loginAdmin,
-        registerAdmin,
         logoutAdmin,
         updateSchool,
         saveLevel,
@@ -2079,6 +2372,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         bulkImportStudents,
         deleteStudent,
         recordParentalConsent,
+        recordDriverTrackingConsent,
         submitPickupChangeRequest,
         reviewPickupChangeRequest,
         startTrip,
@@ -2088,6 +2382,8 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         triggerDriverSos,
         reportDriverIncident,
         resolveAlert,
+        publishAnnouncement,
+        deleteAnnouncement,
         updateBusLiveLocation,
         setBusGpsActive,
       }}

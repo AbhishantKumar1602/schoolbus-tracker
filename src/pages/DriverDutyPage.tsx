@@ -3,13 +3,16 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BatteryWarning,
   Bus as BusIcon,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   ExternalLink,
   FlaskConical,
   ListChecks,
   LocateFixed,
+  Lock,
   LogIn,
   LogOut,
   Navigation,
@@ -28,7 +31,9 @@ import {
   WifiOff,
   Wrench,
 } from 'lucide-react';
+import { waitForPendingWrites } from 'firebase/firestore';
 import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
+import { db } from '../services/firebase';
 import { useTransport } from '../services/realtimeStore';
 import type { AttendanceStatus, Driver, Student, TripType } from '../types/models';
 import { formatDistance, getDistanceKm } from '../utils/geo';
@@ -46,6 +51,14 @@ import {
 const DRIVER_SESSION_KEY = 'schoolbus_driver_session_v1';
 const DRIVER_TRACKING_CONSENT_KEY = 'schoolbus_driver_tracking_consent_v1';
 const IS_DEV = import.meta.env.DEV;
+const SOS_HOLD_MS = 2000;
+
+interface BatteryManagerLike {
+  level: number;
+  charging: boolean;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
 
 type BottomSheetTab = 'stops' | 'log';
 type IncidentKind = 'sos' | 'breakdown' | 'delay';
@@ -147,6 +160,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     updateBusLiveLocation,
     setBusGpsActive,
     reportDriverIncident,
+    recordDriverTrackingConsent,
   } = useTransport();
 
   const [loggedDriverId, setLoggedDriverId] = useState<string | null>(() => {
@@ -190,9 +204,22 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   const [incidentNote, setIncidentNote] = useState('');
   const [incidentBanner, setIncidentBanner] = useState<string | null>(null);
   const [undoAction, setUndoAction] = useState<UndoAction | null>(null);
+  const [preTripModalOpen, setPreTripModalOpen] = useState(false);
+  const [preTripChecks, setPreTripChecks] = useState({
+    tyresBrakes: false,
+    firstAid: false,
+    fireExtinguisher: false,
+    attendantPresent: false,
+  });
+  const [sosHoldProgress, setSosHoldProgress] = useState(0);
+  const [sosHolding, setSosHolding] = useState(false);
+  const [drivingModeOverridden, setDrivingModeOverridden] = useState(false);
+  const [lowBatteryPct, setLowBatteryPct] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEscapeKey(incidentModalOpen, () => setIncidentModalOpen(false));
   useEscapeKey(safetyModalOpen, () => setSafetyModalOpen(false));
   useEscapeKey(trackingConsentOpen, () => setTrackingConsentOpen(false));
+  useEscapeKey(preTripModalOpen, () => setPreTripModalOpen(false));
 
   // Route optimization & manual stop-order state
   const [osrmOrderedIds, setOsrmOrderedIds] = useState<string[] | null>(null);
@@ -205,8 +232,12 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   const [routeLoading, setRouteLoading] = useState(false);
 
   const watchIdRef = useRef<number | null>(null);
+  const lastGpsPushAtRef = useRef<number>(0);
+  const lastOsrmFetchRef = useRef<{ at: number; lat: number; lng: number; targetKey: string } | null>(null);
   const alertedNearIdsRef = useRef<Set<string>>(new Set());
   const undoTimerRef = useRef<number | null>(null);
+  const sosHoldTimerRef = useRef<number | null>(null);
+  const sosHoldStartRef = useRef<number>(0);
 
   const loggedDriver: Driver | undefined = isStandalone
     ? drivers.find((d) => d.id === effectiveDriverId)
@@ -220,11 +251,32 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   const isLicenseExpired = Boolean(
     driver?.licenseExpiry && new Date(`${driver.licenseExpiry}T23:59:59`).getTime() < Date.now()
   );
+  const expiredBusDocs = useMemo(() => {
+    if (!bus) return [];
+    const docFields: Array<{ key: 'fitnessExpiry' | 'insuranceExpiry' | 'pucExpiry' | 'permitExpiry'; label: string }> = [
+      { key: 'fitnessExpiry', label: 'Fitness Certificate' },
+      { key: 'insuranceExpiry', label: 'Insurance' },
+      { key: 'pucExpiry', label: 'PUC' },
+      { key: 'permitExpiry', label: 'Permit' },
+    ];
+    const now = Date.now();
+    return docFields
+      .filter(({ key }) => {
+        const val = bus[key];
+        return Boolean(val && new Date(`${val}T23:59:59`).getTime() < now);
+      })
+      .map(({ key, label }) => ({ label, date: bus[key]! }));
+  }, [bus]);
+  const hasExpiredBusDocs = expiredBusDocs.length > 0;
+  const isStartDutyBlocked = isLicenseExpired || hasExpiredBusDocs;
+
   const route = routes.find((r) => r.id === bus?.routeId);
   const activeTrip = trips.find(
     (t) => t.busId === bus?.id && t.type === tripType && t.status === 'running'
   );
   const isOnDuty = Boolean(activeTrip);
+  const currentSpeedKmh = bus?.liveLocation?.speedKmh ?? 0;
+  const isDrivingMode = isOnDuty && currentSpeedKmh > 10 && !drivingModeOverridden;
 
   const busRef = useRef(bus);
   const isOnDutyRef = useRef(isOnDuty);
@@ -241,16 +293,32 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   useEffect(() => {
     const goOnline = () => {
       setIsOnline(true);
-      setPendingOfflineCount(0);
+      if (db) {
+        waitForPendingWrites(db)
+          .then(() => setPendingOfflineCount(0))
+          .catch(() => {});
+      } else {
+        setPendingOfflineCount(0);
+      }
     };
     const goOffline = () => setIsOnline(false);
     // FUN-01: Immediately re-ping GPS when driver returns from Google Maps / screen lock
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isOnDutyRef.current && 'geolocation' in navigator) {
+        if ('wakeLock' in navigator) {
+          (
+            navigator as unknown as {
+              wakeLock: { request: (t: string) => Promise<{ release: () => Promise<void> }> };
+            }
+          ).wakeLock
+            .request('screen')
+            .catch(() => {});
+        }
         navigator.geolocation.getCurrentPosition(
           (pos) => {
             const currentBus = busRef.current;
             if (currentBus && isOnDutyRef.current) {
+              lastGpsPushAtRef.current = Date.now();
               updateLocRef.current(
                 currentBus.id,
                 Number(pos.coords.latitude.toFixed(6)),
@@ -352,6 +420,15 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
 
   const roadTargetList = tripType === 'morning' ? waitingList : boardedList;
   const nearby1Km = roadTargetList.filter((item) => item.distKm <= 1.0);
+
+  const nearestStopDistKm = useMemo(() => {
+    if (roadTargetList.length > 0) {
+      return Math.min(...roadTargetList.map((item) => item.distKm));
+    }
+    return tripType === 'morning' ? schoolDistKm : Infinity;
+  }, [roadTargetList, tripType, schoolDistKm]);
+  const nearestStopDistKmRef = useRef(nearestStopDistKm);
+  nearestStopDistKmRef.current = nearestStopDistKm;
 
   // Stable key of student stops for OSRM real-road Trip Optimization (fixed Start = Bus, End = School)
   const stopsSetKey = useMemo(() => {
@@ -480,6 +557,13 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     return null;
   }, [manualNavTarget, roadTargetList, tripType, school.name, school.address, school.lat, school.lng]);
 
+  const groupWaitingAtActiveStop = useMemo(() => {
+    if (!isOnDuty || tripType !== 'morning' || effectiveNavTarget?.kind !== 'student') return [];
+    return waitingList.filter(
+      (item) => getDistanceKm(item.lat, item.lng, effectiveNavTarget.lat, effectiveNavTarget.lng) <= 0.15
+    );
+  }, [isOnDuty, tripType, effectiveNavTarget, waitingList]);
+
   // Stable key for upcoming road chain after the active leg
   const upcomingWaypointsKey = (() => {
     if (!effectiveNavTarget) return '';
@@ -496,12 +580,24 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     return pts.map(([lat, lng]) => `${lat.toFixed(5)},${lng.toFixed(5)}`).join('|');
   })();
 
-  // Fetch active leg road route (Bus -> Stop #1)
+  // Fetch active leg road route (Bus -> Stop #1), debounced to avoid hammering OSRM on every GPS ping
   useEffect(() => {
     if (!effectiveNavTarget) {
       setRoadRoute(null);
       return;
     }
+    const targetKey = `${effectiveNavTarget.lat.toFixed(4)},${effectiveNavTarget.lng.toFixed(4)}`;
+    const prev = lastOsrmFetchRef.current;
+    const now = Date.now();
+    if (
+      prev &&
+      prev.targetKey === targetKey &&
+      now - prev.at < 25_000 &&
+      getDistanceKm(busLat, busLng, prev.lat, prev.lng) < 0.15
+    ) {
+      return;
+    }
+    lastOsrmFetchRef.current = { at: now, lat: busLat, lng: busLng, targetKey };
     const controller = new AbortController();
     setRouteLoading(true);
     fetchRoadRoute(busLat, busLng, effectiveNavTarget.lat, effectiveNavTarget.lng, controller.signal)
@@ -622,13 +718,84 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   }, [gpsStreamOn]);
 
   useEffect(() => {
+    if (!isOnDuty) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 10_000);
+    return () => window.clearInterval(id);
+  }, [isOnDuty]);
+
+  useEffect(() => {
+    if (!isOnDuty || currentSpeedKmh <= 10) {
+      setDrivingModeOverridden(false);
+    }
+  }, [isOnDuty, currentSpeedKmh]);
+
+  useEffect(() => {
+    const navWithBattery = navigator as Navigator & {
+      getBattery?: () => Promise<BatteryManagerLike>;
+    };
+    if (typeof navWithBattery.getBattery !== 'function') return;
+    let batteryRef: BatteryManagerLike | null = null;
+    let cancelled = false;
+    const syncBattery = () => {
+      if (!batteryRef || cancelled) return;
+      if (!batteryRef.charging && batteryRef.level < 0.2) {
+        setLowBatteryPct(Math.round(batteryRef.level * 100));
+      } else {
+        setLowBatteryPct(null);
+      }
+    };
+    navWithBattery
+      .getBattery()
+      .then((bat) => {
+        if (cancelled) return;
+        batteryRef = bat;
+        syncBattery();
+        bat.addEventListener?.('levelchange', syncBattery);
+        bat.addEventListener?.('chargingchange', syncBattery);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      batteryRef?.removeEventListener?.('levelchange', syncBattery);
+      batteryRef?.removeEventListener?.('chargingchange', syncBattery);
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (watchIdRef.current !== null && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchIdRef.current);
       }
       if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      if (sosHoldTimerRef.current) window.clearInterval(sosHoldTimerRef.current);
     };
   }, []);
+
+  const cancelSosHold = () => {
+    if (sosHoldTimerRef.current) {
+      window.clearInterval(sosHoldTimerRef.current);
+      sosHoldTimerRef.current = null;
+    }
+    setSosHolding(false);
+    setSosHoldProgress(0);
+  };
+
+  const startSosHold = () => {
+    cancelSosHold();
+    setSosHolding(true);
+    sosHoldStartRef.current = Date.now();
+    sosHoldTimerRef.current = window.setInterval(() => {
+      const elapsed = Date.now() - sosHoldStartRef.current;
+      const pct = Math.min(100, (elapsed / SOS_HOLD_MS) * 100);
+      setSosHoldProgress(pct);
+      if (elapsed >= SOS_HOLD_MS) {
+        cancelSosHold();
+        setIncidentKind('sos');
+        setIncidentModalOpen(true);
+      }
+    }, 40);
+  };
 
   const handleDriverSignIn = (e: React.FormEvent) => {
     e.preventDefault();
@@ -683,12 +850,18 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
         if (!isOnDutyRef.current) return;
+        const now = Date.now();
+        const speedKmh =
+          pos.coords.speed !== null && pos.coords.speed >= 0
+            ? Math.round(pos.coords.speed * 3.6)
+            : undefined;
+        // Adaptive GPS throttle: >=10s when moving (>5 km/h) or near a stop (<1km), >=30s when stationary
+        const isMovingOrNearStop = (speedKmh ?? 0) > 5 || nearestStopDistKmRef.current < 1.0;
+        const minIntervalMs = isMovingOrNearStop ? 10_000 : 30_000;
+        if (now - lastGpsPushAtRef.current < minIntervalMs) return;
         const currentBus = busRef.current;
         if (currentBus) {
-          const speedKmh =
-            pos.coords.speed !== null && pos.coords.speed >= 0
-              ? Math.round(pos.coords.speed * 3.6)
-              : undefined;
+          lastGpsPushAtRef.current = now;
           const accuracyMeters = Number.isFinite(pos.coords.accuracy)
             ? Math.round(pos.coords.accuracy)
             : undefined;
@@ -731,14 +904,31 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     }
   };
 
+  const openPreTripChecklist = () => {
+    setPreTripChecks({
+      tyresBrakes: false,
+      firstAid: false,
+      fireExtinguisher: false,
+      attendantPresent: false,
+    });
+    setPreTripModalOpen(true);
+  };
+
   const handleStartDuty = async () => {
-    if (!bus) return;
+    if (!bus || isStartDutyBlocked) return;
     // LEG-05 / LEG-07: Prominent location tracking disclosure before OS prompt & duty start
     if (!trackingConsentAccepted) {
       setTrackingConsentOpen(true);
       return;
     }
-    await startDutyConfirmed();
+    openPreTripChecklist();
+  };
+
+  const handleBoardGroupAtActiveStop = async () => {
+    if (!activeTrip || isDrivingMode || groupWaitingAtActiveStop.length < 2) return;
+    for (const item of groupWaitingAtActiveStop) {
+      await markStudentAttendance(activeTrip.id, item.student.id, 'boarded', busLat, busLng);
+    }
   };
 
   const handleMarkAttendance = async (
@@ -894,7 +1084,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 value={loginInput}
                 onChange={(e) => setLoginInput(e.target.value)}
                 placeholder="+91 98765 43210 or suresh.driver"
-                className="w-full bg-slate-50 border border-slate-200 focus:border-blue-500 focus:bg-white rounded-xl px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition"
+                className="w-full bg-slate-50 border border-slate-200 focus:border-blue-500 focus:bg-white rounded-xl px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-500 outline-none transition"
                 required
               />
             </div>
@@ -916,7 +1106,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
 
           {IS_DEV && (
             <div className="pt-4 border-t border-slate-100 space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 Quick Demo Sign-In (Dev Only)
               </div>
               <div className="grid grid-cols-1 gap-2">
@@ -1039,11 +1229,11 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 <span className="text-sm font-extrabold text-slate-900">
                   {bus?.busNumber || 'NO BUS'}
                 </span>
-                <span className="text-[10px] font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
+                <span className="text-xs font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
                   {bus?.plate}
                 </span>
                 <span
-                  className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
+                  className={`inline-flex items-center gap-1 text-xs font-bold uppercase px-2 py-0.5 rounded-full border ${
                     isOnDuty
                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                       : 'bg-slate-100 text-slate-600 border-slate-200'
@@ -1051,13 +1241,13 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      isOnDuty ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                      isOnDuty ? 'bg-emerald-500 animate-pulse' : 'bg-slate-500'
                     }`}
                   />
                   {isOnDuty ? t.onDuty : t.offDuty}
                 </span>
               </div>
-              <div className="text-[11px] text-slate-500 truncate">
+              <div className="text-xs text-slate-500 truncate">
                 {driver?.name || 'Driver'} • {waitingList.length} left • {boardedList.length} on bus
                 • {droppedCount} dropped
               </div>
@@ -1069,7 +1259,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
               type="button"
               onClick={toggleLang}
               title="Switch English / Hindi"
-              className="px-2 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-extrabold text-slate-700"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-extrabold text-slate-700"
             >
               {lang === 'en' ? 'हिंदी' : 'EN'}
             </button>
@@ -1077,10 +1267,10 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
               type="button"
               onClick={() => setSoundEnabled((v) => !v)}
               title={soundEnabled ? 'Mute voice alerts' : 'Enable voice alerts'}
-              className={`p-2 rounded-xl border ${
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border ${
                 soundEnabled
                   ? 'bg-blue-50 border-blue-200 text-blue-700'
-                  : 'bg-slate-50 border-slate-200 text-slate-400'
+                  : 'bg-slate-50 border-slate-200 text-slate-500'
               }`}
             >
               {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
@@ -1090,10 +1280,10 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 type="button"
                 onClick={() => setTestMode((v) => !v)}
                 title="Toggle Simulation / Test Mode (Dev Only)"
-                className={`p-2 rounded-xl border ${
+                className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border ${
                   activeTestMode
                     ? 'bg-amber-50 border-amber-300 text-amber-800'
-                    : 'bg-slate-50 border-slate-200 text-slate-400'
+                    : 'bg-slate-50 border-slate-200 text-slate-500'
                 }`}
               >
                 <FlaskConical className="h-4 w-4" />
@@ -1102,7 +1292,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             {isStandalone && (
               <button
                 onClick={handleDriverSignOut}
-                className="text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-2.5 py-2 rounded-xl"
+                className="min-h-[44px] text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl"
               >
                 Exit
               </button>
@@ -1115,7 +1305,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           <select
             value={bus?.id || ''}
             onChange={(e) => setAdminPreviewBusId(e.target.value)}
-            className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800"
+            className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800"
           >
             {buses.map((b) => (
               <option key={b.id} value={b.id}>
@@ -1130,10 +1320,10 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             type="button"
             disabled={isOnDuty && tripType !== 'morning'}
             onClick={() => setTripType('morning')}
-            className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+            className={`py-2 rounded-lg text-xs font-bold transition ${
               tripType === 'morning'
                 ? 'bg-white text-blue-700 shadow-sm'
-                : 'text-slate-500 disabled:opacity-40'
+                : 'text-slate-600 disabled:opacity-40'
             }`}
           >
             Morning (Pickup → School)
@@ -1142,10 +1332,10 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             type="button"
             disabled={isOnDuty && tripType !== 'afternoon'}
             onClick={() => setTripType('afternoon')}
-            className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+            className={`py-2 rounded-lg text-xs font-bold transition ${
               tripType === 'afternoon'
                 ? 'bg-white text-blue-700 shadow-sm'
-                : 'text-slate-500 disabled:opacity-40'
+                : 'text-slate-600 disabled:opacity-40'
             }`}
           >
             Afternoon (School → Home)
@@ -1158,13 +1348,20 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           </div>
         )}
 
+        {hasExpiredBusDocs && (
+          <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl px-3 py-2 text-xs font-bold">
+            Duty Blocked: Expired bus document(s):{' '}
+            {expiredBusDocs.map((d) => `${d.label} (${d.date})`).join(', ')}. Contact School Admin to renew.
+          </div>
+        )}
+
         <div className="flex items-center gap-2">
           {!isOnDuty ? (
             <button
               type="button"
-              disabled={isLicenseExpired}
+              disabled={isStartDutyBlocked}
               onClick={handleStartDuty}
-              className="flex-1 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm"
+              className="flex-1 min-h-[44px] py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm"
             >
               <Play className="h-4 w-4 fill-current" />
               {t.startDuty}
@@ -1176,7 +1373,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 setWalkthroughChecked(false);
                 setSafetyModalOpen(true);
               }}
-              className="flex-1 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm"
+              className="flex-1 min-h-[44px] py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm"
             >
               <ShieldCheck className="h-4 w-4" />
               {t.endDuty}
@@ -1185,14 +1382,20 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              setIncidentKind('sos');
-              setIncidentModalOpen(true);
-            }}
-            className="px-3.5 py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-xs flex items-center gap-1"
+            aria-label="Hold for 2 seconds to open SOS alert"
+            title="Press and hold 2 seconds for SOS"
+            onPointerDown={startSosHold}
+            onPointerUp={cancelSosHold}
+            onPointerLeave={cancelSosHold}
+            onPointerCancel={cancelSosHold}
+            className="relative overflow-hidden select-none touch-none min-h-[44px] px-3.5 py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-xs flex items-center gap-1"
           >
-            <ShieldAlert className="h-4 w-4" />
-            SOS
+            <span
+              className="absolute inset-y-0 left-0 bg-rose-500/30 pointer-events-none"
+              style={{ width: `${sosHoldProgress}%` }}
+            />
+            <ShieldAlert className="h-4 w-4 relative z-10" />
+            <span className="relative z-10">{sosHolding ? 'Hold...' : 'SOS'}</span>
           </button>
 
           <button
@@ -1200,7 +1403,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             disabled={!isOnDuty}
             title={isOnDuty ? 'Toggle live GPS stream' : 'Start Duty to share live GPS'}
             onClick={gpsStreamOn ? disconnectLocationService : connectLocationService}
-            className={`px-3 py-3 rounded-2xl text-xs font-bold flex items-center gap-1 border disabled:opacity-45 ${
+            className={`min-h-[44px] px-3 py-3 rounded-2xl text-xs font-bold flex items-center gap-1 border disabled:opacity-45 ${
               gpsStreamOn
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                 : 'bg-slate-50 text-slate-600 border-slate-200'
@@ -1212,6 +1415,56 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
         </div>
       </div>
 
+      {/* Keep Screen On + GPS Accuracy + Low Battery + GPS Signal Lost Banners */}
+      {isOnDuty && (
+        <div className="bg-slate-50 border border-slate-200 text-slate-700 rounded-2xl px-3.5 py-2 text-xs font-semibold flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <LocateFixed className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+            Keep screen on for live GPS
+          </span>
+          {bus?.liveLocation?.accuracyMeters !== undefined && (
+            <span className="font-mono text-xs text-slate-600 shrink-0">
+              ±{bus.liveLocation.accuracyMeters}m
+            </span>
+          )}
+        </div>
+      )}
+
+      {isOnDuty &&
+        ((bus?.liveLocation?.accuracyMeters !== undefined &&
+          bus.liveLocation.accuracyMeters > 100) ||
+          (bus?.liveLocation?.updatedAt !== undefined &&
+            nowMs - bus.liveLocation.updatedAt > 60_000)) && (
+          <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+              <span>
+                GPS Signal Lost / Poor Accuracy
+                {bus?.liveLocation?.accuracyMeters !== undefined &&
+                bus.liveLocation.accuracyMeters > 100
+                  ? ` (±${bus.liveLocation.accuracyMeters}m)`
+                  : ' (>60s since last ping)'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={connectLocationService}
+              className="shrink-0 min-h-[44px] px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold"
+            >
+              Reconnect
+            </button>
+          </div>
+        )}
+
+      {lowBatteryPct !== null && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center gap-2">
+          <BatteryWarning className="h-4 w-4 text-amber-600 shrink-0" />
+          <span>
+            Low Battery ({lowBatteryPct}%) — Plug in charger to keep live GPS running.
+          </span>
+        </div>
+      )}
+
       {/* Offline / Incident / GPS Alerts */}
       {!isOnline && (
         <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2">
@@ -1220,7 +1473,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             Offline Mode: Updates saved locally and will sync when signal returns.
           </span>
           {pendingOfflineCount > 0 && (
-            <span className="shrink-0 bg-amber-200 text-amber-950 font-extrabold px-2 py-0.5 rounded-full text-[10px]">
+            <span className="shrink-0 bg-amber-200 text-amber-950 font-extrabold px-2 py-0.5 rounded-full text-xs">
               {pendingOfflineCount} Pending Sync
             </span>
           )}
@@ -1243,11 +1496,80 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           <button
             type="button"
             onClick={connectLocationService}
-            className="shrink-0 inline-flex items-center gap-1 bg-rose-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold"
+            className="shrink-0 min-h-[44px] inline-flex items-center gap-1 bg-rose-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold"
           >
             <LocateFixed className="h-3.5 w-3.5" />
             Connect
           </button>
+        </div>
+      )}
+
+      {/* DRIVING MODE CARD (> 10 km/h) */}
+      {isDrivingMode && (
+        <div className="bg-slate-900 text-white border-2 border-slate-700 rounded-3xl p-4 shadow-lg space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 text-xs font-extrabold uppercase">
+                <Lock className="h-3.5 w-3.5" />
+                Driving Mode • {currentSpeedKmh} km/h
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDrivingModeOverridden(true)}
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-slate-100 text-xs font-extrabold"
+            >
+              I am Stopped
+            </button>
+          </div>
+
+          <div className="bg-slate-800/90 border border-slate-700 rounded-2xl p-3.5 space-y-1">
+            <div className="text-xs font-bold uppercase tracking-wide text-slate-300">
+              {effectiveNavTarget
+                ? effectiveNavTarget.kind === 'school'
+                  ? `Final Stop #${activeStopIndex} • School`
+                  : `Next Stop #${activeStopIndex}`
+                : 'Route Complete'}
+            </div>
+            <div className="text-lg font-extrabold text-white truncate">
+              {effectiveNavTarget ? effectiveNavTarget.name : 'All stops completed'}
+            </div>
+            {effectiveNavTarget && (
+              <div className="text-xs font-semibold text-blue-300">
+                {roadRoute
+                  ? `${formatDistance(roadRoute.distanceMeters / 1000)} • ${formatEtaMinutes(
+                      roadRoute.durationSeconds
+                    )}`
+                  : formatDistance(
+                      getDistanceKm(busLat, busLng, effectiveNavTarget.lat, effectiveNavTarget.lng)
+                    )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-xs text-slate-300 font-medium">
+              Boarding taps locked while moving.
+            </div>
+            <button
+              type="button"
+              aria-label="Hold for 2 seconds to open SOS alert"
+              onPointerDown={startSosHold}
+              onPointerUp={cancelSosHold}
+              onPointerLeave={cancelSosHold}
+              onPointerCancel={cancelSosHold}
+              className="relative overflow-hidden select-none touch-none min-h-[44px] px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center gap-1.5 shrink-0"
+            >
+              <span
+                className="absolute inset-y-0 left-0 bg-white/30 pointer-events-none"
+                style={{ width: `${sosHoldProgress}%` }}
+              />
+              <ShieldAlert className="h-4 w-4 relative z-10" />
+              <span className="relative z-10">
+                {sosHolding ? 'Hold...' : 'Hold for SOS (2s)'}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1290,7 +1612,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             target="_blank"
             rel="noreferrer"
             title="Open in Google Maps"
-            className="p-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white shrink-0"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 text-white shrink-0"
           >
             <ExternalLink className="h-4 w-4" />
           </a>
@@ -1348,7 +1670,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 Class {effectiveNavTarget.student.className}-{effectiveNavTarget.student.section} •{' '}
                 {effectiveNavTarget.subtitle}
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
+              <div className="text-xs text-slate-500 mt-0.5">
                 Parent: {effectiveNavTarget.student.parentName}
               </div>
             </div>
@@ -1356,7 +1678,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <a
                 href={`tel:${effectiveNavTarget.student.parentPhone.replace(/\s+/g, '')}`}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold"
+                className="min-h-[44px] inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold"
               >
                 <Phone className="h-3.5 w-3.5 text-emerald-600" />
                 Call
@@ -1365,7 +1687,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                 <a
                   href={`tel:${effectiveNavTarget.student.emergencyPhone.replace(/\s+/g, '')}`}
                   title="Emergency Contact"
-                  className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200"
                 >
                   <ShieldAlert className="h-3.5 w-3.5" />
                 </a>
@@ -1374,30 +1696,47 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           </div>
 
           {isOnDuty && activeTrip ? (
-            tripType === 'morning' ? (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleMarkAttendance(effectiveNavTarget.student, 'boarded')}
-                  className="inline-flex items-center justify-center gap-1.5 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold shadow-sm active:scale-[0.98]"
-                >
-                  <LogIn className="h-4 w-4" />
-                  {t.boardStudent}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleMarkAttendance(effectiveNavTarget.student, 'absent')}
-                  className="inline-flex items-center justify-center gap-1.5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold active:scale-[0.98]"
-                >
-                  <UserX className="h-4 w-4" />
-                  {t.absent}
-                </button>
+            isDrivingMode ? (
+              <div className="flex items-center justify-center gap-2 text-xs font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-2xl py-3 px-3">
+                <Lock className="h-4 w-4 text-slate-600 shrink-0" />
+                Boarding locked while driving (&gt;10 km/h). Tap &ldquo;I am Stopped&rdquo; to unlock.
+              </div>
+            ) : tripType === 'morning' ? (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAttendance(effectiveNavTarget.student, 'boarded')}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold shadow-sm active:scale-[0.98]"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    {t.boardStudent}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAttendance(effectiveNavTarget.student, 'absent')}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold active:scale-[0.98]"
+                  >
+                    <UserX className="h-4 w-4" />
+                    {t.absent}
+                  </button>
+                </div>
+                {groupWaitingAtActiveStop.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={handleBoardGroupAtActiveStop}
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-extrabold shadow-sm active:scale-[0.98]"
+                  >
+                    <UserCheck className="h-4 w-4" />
+                    Board Group ({groupWaitingAtActiveStop.length})
+                  </button>
+                )}
               </div>
             ) : (
               <button
                 type="button"
                 onClick={() => handleMarkAttendance(effectiveNavTarget.student, 'dropped')}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold shadow-sm active:scale-[0.98]"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold shadow-sm active:scale-[0.98]"
               >
                 <LogOut className="h-4 w-4" />
                 {t.droppedHome}
@@ -1423,8 +1762,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             </div>
             <button
               type="button"
+              disabled={isDrivingMode}
               onClick={handleBoardAllAtSchool}
-              className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold shrink-0"
+              className="min-h-[44px] px-3 py-1.5 rounded-xl bg-blue-600 disabled:bg-slate-300 disabled:text-slate-500 text-white text-xs font-bold shrink-0"
             >
               Board All ({waitingList.length})
             </button>
@@ -1453,8 +1793,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             </div>
             <button
               type="button"
+              disabled={isDrivingMode}
               onClick={handleDropAllBoarded}
-              className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white text-xs font-bold shrink-0"
             >
               All Left to School
             </button>
@@ -1574,11 +1915,11 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                     <div className="min-w-0">
                       <div className="text-xs font-extrabold text-slate-900 truncate">
                         {item.student.name}{' '}
-                        <span className="font-semibold text-slate-400">
+                        <span className="font-semibold text-slate-500">
                           • {formatDistance(item.distKm)}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate">
+                      <div className="text-xs text-slate-500 truncate">
                         {item.stopName || item.student.homeAddress}
                       </div>
                     </div>
@@ -1593,18 +1934,18 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                       disabled={idx === 0}
                       onClick={() => moveStopOrder(item.student.id, 'up')}
                       title="Move stop earlier"
-                      className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
                     >
-                      <ArrowUp className="h-3 w-3" />
+                      <ArrowUp className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
                       disabled={idx === roadTargetList.length - 1}
                       onClick={() => moveStopOrder(item.student.id, 'down')}
                       title="Move stop later"
-                      className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
                     >
-                      <ArrowDown className="h-3 w-3" />
+                      <ArrowDown className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
@@ -1665,7 +2006,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-900">{student.name}</span>
                         <span
-                          className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                          className={`text-xs font-bold uppercase px-2 py-0.5 rounded-full ${
                             att?.status === 'dropped'
                               ? 'bg-emerald-100 text-emerald-700'
                               : att?.status === 'boarded'
@@ -1871,7 +2212,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                   disconnectLocationService();
                   setSafetyModalOpen(false);
                 }}
-                className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold"
+                className="flex-1 min-h-[44px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm font-bold"
               >
                 Confirm Safe & End Duty
               </button>
@@ -1925,11 +2266,91 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
                   }
                   setTrackingConsentAccepted(true);
                   setTrackingConsentOpen(false);
+                  if (driver?.id) {
+                    recordDriverTrackingConsent(driver.id).catch(() => {});
+                  }
+                  openPreTripChecklist();
+                }}
+                className="flex-1 min-h-[44px] py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold"
+              >
+                I Consent &amp; Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-Trip Safety Checklist Modal */}
+      {preTripModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-xl border border-slate-200 max-h-[90dvh] overflow-y-auto">
+            <div className="flex items-center gap-3">
+              <div className="h-11 w-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                <ClipboardCheck className="h-6 w-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Pre-Trip Safety Checklist
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Confirm all 4 safety items before starting duty.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {(
+                [
+                  { key: 'tyresBrakes', label: 'Tyres & Brakes', desc: 'Tyre pressure, tread, and brake response checked' },
+                  { key: 'firstAid', label: 'First-Aid Kit', desc: 'Stocked and accessible inside bus' },
+                  { key: 'fireExtinguisher', label: 'Fire Extinguisher', desc: 'Mounted, gauge in green, seal intact' },
+                  {
+                    key: 'attendantPresent',
+                    label: bus?.attendantName
+                      ? `Attendant Present (${bus.attendantName})`
+                      : 'Attendant Present',
+                    desc: 'Lady/bus attendant on board for student safety',
+                  },
+                ] as const
+              ).map((item) => (
+                <label
+                  key={item.key}
+                  className="flex items-start gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer hover:bg-slate-100/70"
+                >
+                  <input
+                    type="checkbox"
+                    checked={preTripChecks[item.key]}
+                    onChange={(e) =>
+                      setPreTripChecks((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                    }
+                    className="mt-0.5 h-5 w-5 rounded border-slate-300 text-emerald-600 shrink-0"
+                  />
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900">{item.label}</div>
+                    <div className="text-xs text-slate-500">{item.desc}</div>
+                  </div>
+                </label>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPreTripModalOpen(false)}
+                className="flex-1 min-h-[44px] py-3 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!Object.values(preTripChecks).every(Boolean)}
+                onClick={async () => {
+                  setPreTripModalOpen(false);
                   await startDutyConfirmed();
                 }}
-                className="flex-1 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold"
+                className="flex-1 min-h-[44px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm font-bold"
               >
-                I Consent &amp; Start Duty
+                Confirm &amp; Start Duty
               </button>
             </div>
           </div>

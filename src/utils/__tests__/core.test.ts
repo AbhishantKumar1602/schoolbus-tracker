@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { scrubPii } from '../../components/ErrorBoundary';
 import { neutralizeCsvCell, parseCsv } from '../csv';
+import { getDistanceToRouteKm, getIstDateIso } from '../geo';
 import { formatAgeShort, getGpsSignalStatus } from '../gpsStatus';
 import { formatEtaMinutes, orderStudentsForTrip } from '../routing';
 
@@ -92,5 +94,40 @@ describe('Routing helpers & corridor ordering', () => {
 
     const afternoon = orderStudentsForTrip(stops, school.lat, school.lng, 'afternoon');
     expect(afternoon.map((s) => s.id)).toEqual(['near', 'mid', 'far']);
+  });
+});
+
+describe('Route corridor distance, IST date & ErrorBoundary PII scrubbing', () => {
+  it('computes distance to route segment rather than only discrete stops', () => {
+    const stops = [
+      { lat: 28.40, lng: 77.00 },
+      { lat: 28.40, lng: 77.06 },
+    ];
+    // Midpoint on the road segment (~3 km from each stop, 0 km from segment)
+    const distOnCorridor = getDistanceToRouteKm(28.40, 77.03, stops);
+    expect(distOnCorridor).toBeLessThan(0.05);
+
+    // 1.1 km north of the corridor
+    const distOffCorridor = getDistanceToRouteKm(28.41, 77.03, stops);
+    expect(distOffCorridor).toBeGreaterThan(0.9);
+  });
+
+  it('formats IST date accurately around UTC midnight', () => {
+    // 2026-11-29T20:00:00Z is 2026-11-30 01:30 IST
+    const utcEvening = new Date('2026-11-29T20:00:00Z');
+    expect(getIstDateIso(utcEvening)).toBe('2026-11-30');
+  });
+
+  it('scrubs emails, phone numbers, and negative/short-decimal GPS coordinates', () => {
+    const raw =
+      'Crash for parent@example.com (+91 98765 43210) near 28.42, 77.04 and -33.868, 151.209';
+    const clean = scrubPii(raw);
+    expect(clean).not.toContain('parent@example.com');
+    expect(clean).not.toContain('98765');
+    expect(clean).not.toContain('28.42, 77.04');
+    expect(clean).not.toContain('-33.868, 151.209');
+    expect(clean).toContain('[REDACTED_EMAIL]');
+    expect(clean).toContain('[REDACTED_PHONE]');
+    expect(clean).toContain('[REDACTED_GPS]');
   });
 });

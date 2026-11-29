@@ -65,7 +65,7 @@ export const SuperAdminPage: React.FC = () => {
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-+|-+$/g, '');
-      const emailToUse = adminEmail || `admin@${slug}.com`;
+      const emailToUse = adminEmail || `admin@${slug}.portal.invalid`;
       await registerOrganization({
         orgName,
         slug,
@@ -270,7 +270,7 @@ export const SuperAdminPage: React.FC = () => {
                           {org.name}
                         </span>
                         <span
-                          className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                          className={`text-xs font-bold uppercase px-2 py-0.5 rounded-full shrink-0 ${
                             isActive
                               ? 'bg-emerald-100 text-emerald-700'
                               : 'bg-amber-100 text-amber-800'
@@ -289,7 +289,7 @@ export const SuperAdminPage: React.FC = () => {
                       disabled={Boolean(togglingSlug)}
                       onClick={() => handleToggleStatus(org)}
                       title={isActive ? 'Suspend school portal' : 'Activate school portal'}
-                      className={`p-2 rounded-lg transition disabled:opacity-50 ${
+                      className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg transition disabled:opacity-50 ${
                         isActive
                           ? 'text-emerald-600 hover:bg-amber-50 hover:text-amber-700'
                           : 'text-amber-600 hover:bg-emerald-50 hover:text-emerald-700'
@@ -305,7 +305,7 @@ export const SuperAdminPage: React.FC = () => {
                       type="button"
                       onClick={() => setConfirmDeleteSlug(org.slug)}
                       title="Delete school"
-                      className="p-2 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -317,7 +317,7 @@ export const SuperAdminPage: React.FC = () => {
                 {/* School Admin Credentials Box */}
                 <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 text-xs space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase text-slate-400">
+                    <span className="text-xs font-bold uppercase text-slate-500">
                       School Admin Credentials
                     </span>
                     <button
@@ -406,7 +406,7 @@ export const SuperAdminPage: React.FC = () => {
                     .slice(0, 24);
                   setOrgSlug(autoSlug);
                   if (!adminEmail || adminEmail.startsWith('admin@')) {
-                    setAdminEmail(autoSlug ? `admin@${autoSlug}.com` : '');
+                    setAdminEmail(autoSlug ? `admin@${autoSlug}.portal.invalid` : '');
                   }
                 }}
                 placeholder="e.g. Delhi Public School"
@@ -419,7 +419,7 @@ export const SuperAdminPage: React.FC = () => {
                 Portal URL Path
               </label>
               <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl overflow-hidden">
-                <span className="px-3 text-xs font-mono text-slate-400 bg-slate-100 py-2.5 border-r border-slate-200">
+                <span className="px-3 text-xs font-mono text-slate-500 bg-slate-100 py-2.5 border-r border-slate-200">
                   /
                 </span>
                 <input

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, FileText, ShieldCheck, UserCheck } from 'lucide-react';
 import type { ParentalConsentRecord, SchoolConfig, Student } from '../types/models';
+import { usePortalLang } from '../utils/i18n';
 
 export const DPDP_NOTICE_VERSION = 'DPDP-2025-v1';
 
@@ -19,6 +20,7 @@ export const ParentalConsentGate: React.FC<ParentalConsentGateProps> = ({
   onGrantConsent,
   onSignOut,
 }) => {
+  const { lang, toggleLang } = usePortalLang();
   const [guardianName, setGuardianName] = useState(student.parentName || '');
   const [isAdultConfirmed, setIsAdultConfirmed] = useState(false);
   const [isPurposeConfirmed, setIsPurposeConfirmed] = useState(false);
@@ -75,14 +77,29 @@ export const ParentalConsentGate: React.FC<ParentalConsentGateProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-xl shrink-0"
-          >
-            Sign Out
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleLang}
+              className="text-xs font-extrabold text-slate-700 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-xl"
+            >
+              {lang === 'en' ? 'हिंदी' : 'EN'}
+            </button>
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-xl shrink-0"
+            >
+              {lang === 'hi' ? 'लॉग आउट' : 'Sign Out'}
+            </button>
+          </div>
         </div>
+
+        {lang === 'hi' && (
+          <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3 text-xs text-indigo-950 leading-relaxed">
+            <strong>अभिभावक सहमति सूचना ({DPDP_NOTICE_VERSION}):</strong> {school.name} आपके बच्चे ({student.name}) की बस लोकेशन, पिकअप स्टॉप और बोर्डिंग/ड्रॉप समय केवल स्कूल यात्रा सुरक्षा के लिए प्रोसेस करता है। आप कभी भी <em>Bus &amp; Log</em> से सहमति वापस ले सकते हैं।
+          </div>
+        )}
 
         {isWithdrawn && (
           <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-3 text-xs">

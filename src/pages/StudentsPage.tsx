@@ -43,6 +43,8 @@ export const StudentsPage: React.FC = () => {
   } = useTransport();
 
   const [query, setQuery] = useState('');
+  const [consentFilter, setConsentFilter] = useState<'all' | 'pending' | 'withdrawn'>('all');
+  const [copiedReminder, setCopiedReminder] = useState(false);
   const [editing, setEditing] = useState<Partial<Student> | null>(null);
   const [portalPassword, setPortalPassword] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -52,8 +54,17 @@ export const StudentsPage: React.FC = () => {
   useEscapeKey(Boolean(editing), () => setEditing(null));
 
   const pendingRequests = pickupRequests.filter((r) => r.status === 'pending');
+  const pendingConsentStudents = students.filter(
+    (s) => (s.parentalConsent?.status || 'pending') === 'pending'
+  );
+  const withdrawnConsentStudents = students.filter(
+    (s) => s.parentalConsent?.status === 'withdrawn'
+  );
 
   const filtered = students.filter((s) => {
+    const consentStatus = s.parentalConsent?.status || 'pending';
+    if (consentFilter === 'pending' && consentStatus !== 'pending') return false;
+    if (consentFilter === 'withdrawn' && consentStatus !== 'withdrawn') return false;
     const q = query.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -64,6 +75,17 @@ export const StudentsPage: React.FC = () => {
       s.className.toLowerCase().includes(q)
     );
   });
+
+  const copyPendingConsentReminder = () => {
+    const portalUrl = `${window.location.origin}/${activeOrg.slug}`;
+    const names = pendingConsentStudents
+      .map((s) => `${s.name} (${s.parentPhone})`)
+      .join(', ');
+    const text = `Dear Parent, please log in to ${activeOrg.name} Bus Portal (${portalUrl}) to complete your DPDP parental consent for live bus tracking. Pending: ${names}`;
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedReminder(true);
+    window.setTimeout(() => setCopiedReminder(false), 2500);
+  };
 
   const openNew = () => {
     setError('');
@@ -99,8 +121,16 @@ export const StudentsPage: React.FC = () => {
 
     const selectedRoute = routes.find((r) => r.id === editing.routeId);
     const selectedStop = selectedRoute?.stops.find((st) => st.id === editing.pickupStopId);
-    const firstWord = editing.name.trim().toLowerCase().split(/\s+/)[0] || 'student';
-    const fallbackLogin = `${firstWord}@${activeOrg.slug}.com`;
+    const firstWord =
+      editing.name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '') || 'student';
+    const admSlug = (editing.admissionNo || editing.id || String(Date.now()))
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const fallbackLogin = `${firstWord}.${admSlug}@${activeOrg.slug}.portal.invalid`;
 
     const res = await saveStudent(
       {
@@ -421,7 +451,7 @@ export const StudentsPage: React.FC = () => {
                       New Pin: {req.newLat.toFixed(4)}, {req.newLng.toFixed(4)}
                     </div>
                   )}
-                  <div className="text-[11px] text-slate-400">Reason: {req.reason}</div>
+                  <div className="text-[11px] text-slate-500">Reason: {req.reason}</div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
@@ -444,7 +474,7 @@ export const StudentsPage: React.FC = () => {
       </div>
 
       <div className="relative">
-        <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-3" />
+        <Search className="h-4 w-4 text-slate-500 absolute left-3.5 top-3" />
         <input
           type="search"
           value={query}
@@ -452,6 +482,49 @@ export const StudentsPage: React.FC = () => {
           placeholder="Search name, admission no, class, or parent phone..."
           className="w-full bg-white border border-slate-200 rounded-xl pl-10 pr-3.5 py-2.5 text-sm"
         />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: `All (${students.length})` },
+              { id: 'pending', label: `Consent Pending (${pendingConsentStudents.length})` },
+              { id: 'withdrawn', label: `Withdrawn (${withdrawnConsentStudents.length})` },
+            ] as const
+          ).map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setConsentFilter(chip.id)}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+                consentFilter === chip.id
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+
+        {pendingConsentStudents.length > 0 && (
+          <button
+            type="button"
+            onClick={copyPendingConsentReminder}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-semibold"
+          >
+            {copiedReminder ? (
+              <>
+                <Check className="h-3.5 w-3.5" /> Copied Reminder
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" /> Copy Pending Consent Reminder
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -473,7 +546,7 @@ export const StudentsPage: React.FC = () => {
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-sm text-slate-900">{student.name}</span>
-                      <span className="text-[10px] font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
+                      <span className="text-xs font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
                         {student.admissionNo}
                       </span>
                     </div>
@@ -489,7 +562,7 @@ export const StudentsPage: React.FC = () => {
                     type="button"
                     title="Export Student Data (DPDP JSON)"
                     onClick={() => exportStudentJson(student)}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"
                   >
                     <Download className="h-4 w-4" />
                   </button>
@@ -501,7 +574,7 @@ export const StudentsPage: React.FC = () => {
                       setPortalPassword('');
                       setEditing(student);
                     }}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
                   >
                     <Edit2 className="h-4 w-4" />
                   </button>
@@ -517,7 +590,7 @@ export const StudentsPage: React.FC = () => {
                         deleteStudent(student.id);
                       }
                     }}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -526,13 +599,13 @@ export const StudentsPage: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-xl p-2.5">
                 <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Bus & Route</span>
+                  <span className="text-slate-500 block text-xs uppercase">Bus & Route</span>
                   <span className="font-medium text-slate-800">
                     {bus?.busNumber || 'Unassigned'} {route ? `• ${route.name}` : ''}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Fixed Pickup</span>
+                  <span className="text-slate-500 block text-xs uppercase">Fixed Pickup</span>
                   <span className="font-medium text-slate-800 inline-flex items-center gap-1">
                     <Lock className="h-3 w-3 text-amber-600" />
                     {stop?.name || 'Custom Pin'}
@@ -548,13 +621,13 @@ export const StudentsPage: React.FC = () => {
                 </span>
               </div>
 
-              <div className="flex items-center justify-between text-[11px]">
+              <div className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1 text-slate-500">
                   <ShieldCheck className="h-3.5 w-3.5 text-indigo-600" />
                   DPDP Parental Consent
                 </span>
                 <span
-                  className={`font-bold uppercase text-[10px] px-2 py-0.5 rounded-full ${
+                  className={`font-bold uppercase text-xs px-2 py-0.5 rounded-full ${
                     student.parentalConsent?.status === 'granted'
                       ? 'bg-emerald-100 text-emerald-700'
                       : student.parentalConsent?.status === 'withdrawn'
