@@ -271,6 +271,19 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   const isStartDutyBlocked = isLicenseExpired || hasExpiredBusDocs;
 
   const route = routes.find((r) => r.id === bus?.routeId);
+  const runningBusTrip = trips.find(
+    (t) => t.busId === bus?.id && t.status === 'running'
+  );
+  const lastAutoSyncedTripIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (runningBusTrip && lastAutoSyncedTripIdRef.current !== runningBusTrip.id) {
+      lastAutoSyncedTripIdRef.current = runningBusTrip.id;
+      if (runningBusTrip.type !== tripType) {
+        setTripType(runningBusTrip.type);
+      }
+    }
+  }, [runningBusTrip, tripType]);
+
   const activeTrip = trips.find(
     (t) => t.busId === bus?.id && t.type === tripType && t.status === 'running'
   );
