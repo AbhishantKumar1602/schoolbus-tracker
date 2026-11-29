@@ -130,18 +130,24 @@ service cloud.firestore {
         allow write: if isSchoolAdmin(slug);
       }
 
-      // Students — Zero cross-child IDOR:
+      // Students — Zero cross-family IDOR:
       // - School Admin: full read/write
       // - Driver: read ONLY students assigned to driver's bus
-      // - Student/Parent: read ONLY own child's record; may update ONLY parentalConsent
+      // - Student/Parent: read ONLY own child(ren) matched by studentId claim OR verified email loginId;
+      //   may update ONLY parentalConsent
       match /students/{studentId} {
         allow read: if isSchoolAdmin(slug)
           || (isDriver(slug) && resource.data.busId == request.auth.token.busId)
-          || (isStudent(slug) && request.auth.token.studentId == studentId);
+          || (isStudent(slug)
+              && (request.auth.token.studentId == studentId
+                  || (request.auth.token.email != null
+                      && resource.data.loginId == request.auth.token.email)));
         allow create, delete: if isSchoolAdmin(slug);
         allow update: if isSchoolAdmin(slug)
           || (isStudent(slug)
-              && request.auth.token.studentId == studentId
+              && (request.auth.token.studentId == studentId
+                  || (request.auth.token.email != null
+                      && resource.data.loginId == request.auth.token.email))
               && request.resource.data.diff(resource.data).affectedKeys()
                    .hasOnly(['parentalConsent']));
       }

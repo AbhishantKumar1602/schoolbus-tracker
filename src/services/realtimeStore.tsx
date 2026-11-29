@@ -551,6 +551,56 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [session, isRootPortal, activeOrg.status, drivers]);
 
+  // FUN-04: Auto-close stale running trips older than 4 hours & raise an Admin alert
+  useEffect(() => {
+    if (session?.role !== 'admin') return;
+    const checkStaleTrips = () => {
+      const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
+      const nowMs = Date.now();
+      const stale = trips.filter(
+        (t) => t.status === 'running' && t.startedAt && nowMs - t.startedAt > FOUR_HOURS_MS
+      );
+      stale.forEach((trp) => {
+        const targetBus = buses.find((b) => b.id === trp.busId);
+        const endedTrip: Trip = {
+          ...trp,
+          status: 'ended',
+          endedAt: nowMs,
+          safetyConfirmed: false,
+        };
+        const autoAlert: AlertItem = {
+          id: `alt-autoclose-${trp.id}`,
+          busId: trp.busId,
+          type: 'delay',
+          message: `AUTO-CLOSED: ${targetBus?.busNumber || 'Bus'} ${trp.type} trip exceeded 4 hours without End Duty. Please verify all students are safe.`,
+          createdAt: nowMs,
+          resolved: false,
+        };
+        if (isFirebaseConfigured && db) {
+          const ttlExpiresAt = new Date(nowMs + 30 * 24 * 60 * 60 * 1000);
+          setDoc(doc(db, 'tenants', activeOrgSlug, 'trips', trp.id), {
+            ...endedTrip,
+            ttlExpiresAt,
+            serverEndedAt: serverTimestamp(),
+            serverUpdatedAt: serverTimestamp(),
+          }).catch(() => {});
+          if (targetBus) {
+            updateDoc(doc(db, 'tenants', activeOrgSlug, 'buses', targetBus.id), {
+              status: 'ended',
+              ...(targetBus.liveLocation
+                ? { liveLocation: { ...targetBus.liveLocation, gpsActive: false } }
+                : {}),
+            }).catch(() => {});
+          }
+          setDoc(doc(db, 'tenants', activeOrgSlug, 'alerts', autoAlert.id), autoAlert).catch(() => {});
+        }
+      });
+    };
+    checkStaleTrips();
+    const timer = window.setInterval(checkStaleTrips, 60_000);
+    return () => window.clearInterval(timer);
+  }, [session?.role, trips, buses, activeOrgSlug]);
+
 
   useEffect(() => {
     localStorage.setItem(ACTIVE_ORG_KEY, activeOrgSlug);
@@ -660,11 +710,31 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setAlerts([]);
         }
       } else if (session.role === 'student') {
-        // Parent/Student: strictly own child doc, own ACTIVE bus only, sanitized driverPublic only
+        // Parent/Student: strictly own child(ren) matched by verified email or studentId, own ACTIVE bus only
+        if (session.loginId) {
+          unsubs.push(
+            onSnapshot(
+              query(tCol('students'), where('loginId', '==', session.loginId)),
+              (snap) => {
+                if (!snap.empty) {
+                  setStudents(snap.docs.map((d) => d.data() as Student));
+                }
+              },
+              () => {}
+            )
+          );
+        }
         if (session.studentId) {
           unsubs.push(
             onSnapshot(tDoc('students', session.studentId), (snap) => {
-              setStudents(snap.exists() ? [snap.data() as Student] : []);
+              if (snap.exists()) {
+                const own = snap.data() as Student;
+                setStudents((prev) =>
+                  prev.some((x) => x.id === own.id)
+                    ? prev.map((x) => (x.id === own.id ? own : x))
+                    : [...prev, own]
+                );
+              }
             }, () => {}),
             onSnapshot(
               query(tCol('pickupRequests'), where('studentId', '==', session.studentId)),

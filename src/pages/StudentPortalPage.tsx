@@ -70,7 +70,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   const [loggedStudentId, setLoggedStudentId] = useState<string | null>(() =>
     lockedStudentId ?? localStorage.getItem(STUDENT_SESSION_KEY)
   );
-  const effectiveStudentId = lockedStudentId ?? loggedStudentId;
+  const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
+  const effectiveStudentId = selectedChildId ?? lockedStudentId ?? loggedStudentId;
   const [loginInput, setLoginInput] = useState('');
   const [loginError, setLoginError] = useState('');
 
@@ -96,7 +97,10 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   const [reqSubmittedBanner, setReqSubmittedBanner] = useState(false);
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
 
-  const student: Student | undefined = students.find((s) => s.id === effectiveStudentId);
+  const student: Student | undefined =
+    students.find((s) => s.id === effectiveStudentId) || students[0];
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const isHolidayToday = Boolean(school.holidays?.includes(todayIso));
   const bus = buses.find((b) => b.id === student?.busId);
   const driver = drivers.find((d) => d.id === bus?.driverId);
   const route = routes.find((r) => r.id === (student?.routeId || bus?.routeId));
@@ -502,6 +506,33 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
   return (
     <div className="space-y-3.5 pb-12">
+      {/* FUN-04: Multi-Child Parent Switcher (appears automatically when 2+ siblings share login) */}
+      {students.length > 1 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-sm flex items-center gap-1.5 overflow-x-auto">
+          <span className="text-[11px] font-bold text-slate-400 px-2 shrink-0">Children:</span>
+          {students.map((child) => (
+            <button
+              key={child.id}
+              type="button"
+              onClick={() => setSelectedChildId(child.id)}
+              className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                student.id === child.id
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {child.name} ({child.className}-{child.section})
+            </button>
+          ))}
+        </div>
+      )}
+
+      {isHolidayToday && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl px-3.5 py-2.5 text-xs font-bold">
+          School Holiday Today ({todayIso}) — Regular bus shifts are paused.
+        </div>
+      )}
+
       {/* Top Student Header Card */}
       <div className="bg-white border border-slate-200 rounded-3xl p-4 shadow-sm space-y-3">
         <div className="flex items-start justify-between gap-2">

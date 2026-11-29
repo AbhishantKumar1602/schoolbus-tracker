@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { MapPin, Plus, School, Trash2, Navigation } from 'lucide-react';
+import { CalendarOff, MapPin, Plus, School, Trash2, Navigation, X } from 'lucide-react';
 import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
 import { useTransport } from '../services/realtimeStore';
 import type { Route, RouteStop } from '../types/models';
@@ -11,6 +11,8 @@ export const RoutesPage: React.FC = () => {
   const [newRouteName, setNewRouteName] = useState('');
   const [newStopName, setNewStopName] = useState('');
   const [newStopTime, setNewStopTime] = useState('07:30');
+  const [newHolidayDate, setNewHolidayDate] = useState('');
+  const [routeError, setRouteError] = useState('');
   const [editingSchool, setEditingSchool] = useState(false);
   const [schoolName, setSchoolName] = useState(school.name);
   const [schoolAddr, setSchoolAddr] = useState(school.address);
@@ -110,6 +112,24 @@ export const RoutesPage: React.FC = () => {
       afternoonWindowEnd: afternoonEnd || school.afternoonWindowEnd,
     });
     setEditingSchool(false);
+  };
+
+  const addHoliday = async () => {
+    if (!newHolidayDate) return;
+    const existing = school.holidays || [];
+    if (existing.includes(newHolidayDate)) return;
+    await updateSchool({
+      ...school,
+      holidays: [...existing, newHolidayDate].sort(),
+    });
+    setNewHolidayDate('');
+  };
+
+  const removeHoliday = async (dateStr: string) => {
+    await updateSchool({
+      ...school,
+      holidays: (school.holidays || []).filter((d) => d !== dateStr),
+    });
   };
 
   return (
@@ -231,7 +251,59 @@ export const RoutesPage: React.FC = () => {
             </div>
           </form>
         )}
+
+        {/* FUN-04: School Holidays / No-School Days Calendar */}
+        <div className="pt-2.5 border-t border-slate-100 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <CalendarOff className="h-3.5 w-3.5 text-amber-600" />
+              School Holidays ({(school.holidays || []).length})
+            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={newHolidayDate}
+                onChange={(e) => setNewHolidayDate(e.target.value)}
+                className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-800"
+              />
+              <button
+                type="button"
+                onClick={addHoliday}
+                disabled={!newHolidayDate}
+                className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold disabled:opacity-45"
+              >
+                + Add
+              </button>
+            </div>
+          </div>
+          {(school.holidays || []).length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {(school.holidays || []).map((d) => (
+                <span
+                  key={d}
+                  className="inline-flex items-center gap-1 bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold px-2.5 py-1 rounded-full"
+                >
+                  {d}
+                  <button
+                    type="button"
+                    onClick={() => removeHoliday(d)}
+                    aria-label={`Remove holiday ${d}`}
+                    className="text-amber-700 hover:text-rose-600"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
+
+      {routeError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium px-3.5 py-2.5 rounded-xl">
+          {routeError}
+        </div>
+      )}
 
       {/* Route Selector + Create */}
       <div className="flex flex-col sm:flex-row gap-2">
@@ -330,7 +402,11 @@ export const RoutesPage: React.FC = () => {
                 </span>
                 {routes.length > 1 && (
                   <button
-                    onClick={() => deleteRoute(activeRoute.id)}
+                    onClick={async () => {
+                      setRouteError('');
+                      const res = await deleteRoute(activeRoute.id);
+                      if (!res.ok) setRouteError(res.error || 'Could not delete route.');
+                    }}
                     className="text-xs text-rose-600 font-medium"
                   >
                     Delete Route
