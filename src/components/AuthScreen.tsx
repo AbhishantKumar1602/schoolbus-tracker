@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Bus, ExternalLink, Lock, Mail, Search, ShieldCheck } from 'lucide-react';
 import BlurText from './reactbits/BlurText';
 import ClickSpark from './reactbits/ClickSpark';
@@ -25,6 +25,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onBackToLanding }) => {
   const [loading, setLoading] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [schoolQuery, setSchoolQuery] = useState('');
+  const [apiSchoolMatches, setApiSchoolMatches] = useState<{ slug: string; name: string }[]>([]);
+
+  useEffect(() => {
+    const q = schoolQuery.trim();
+    if (!isRootPortal || q.length < 3) {
+      setApiSchoolMatches([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/find-school?q=${encodeURIComponent(q)}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as { matches?: { slug: string; name: string }[] };
+        if (Array.isArray(data.matches)) {
+          setApiSchoolMatches(data.matches);
+        }
+      } catch {
+        // ignore network errors on lookup
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [schoolQuery, isRootPortal]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -227,23 +249,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onBackToLanding }) => {
                   type="text"
                   value={schoolQuery}
                   onChange={(e) => setSchoolQuery(e.target.value)}
-                  placeholder="Search school name, slug, or admin email..."
+                  placeholder="Search school name, email, or phone..."
                   className="w-full bg-[#FAF8F3] border border-[#E6E1D6] focus:border-[#D97706] rounded-xl pl-8 pr-3 py-2 text-xs text-[#141820] placeholder:text-[#64748B] outline-none transition"
                 />
               </div>
               {schoolQuery.trim().length > 0 && (
                 <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                  {organizations
-                    .filter((o) => {
-                      const q = schoolQuery.trim().toLowerCase();
-                      return (
-                        o.status === 'active' &&
-                        (o.name.toLowerCase().includes(q) ||
-                          o.slug.toLowerCase().includes(q) ||
-                          (o.adminEmail || '').toLowerCase().includes(q))
-                      );
-                    })
-                    .slice(0, 5)
+                  {(() => {
+                    const q = schoolQuery.trim().toLowerCase();
+                    const localMatches = organizations
+                      .filter(
+                        (o) =>
+                          o.status === 'active' &&
+                          (o.name.toLowerCase().includes(q) ||
+                            o.slug.toLowerCase().includes(q) ||
+                            (o.adminEmail || '').toLowerCase().includes(q))
+                      )
+                      .map((o) => ({ slug: o.slug, name: o.name }));
+                    const merged = new Map<string, { slug: string; name: string }>();
+                    for (const item of [...apiSchoolMatches, ...localMatches]) {
+                      if (!merged.has(item.slug)) merged.set(item.slug, item);
+                    }
+                    return Array.from(merged.values()).slice(0, 6);
+                  })()
                     .map((org) => {
                       const host = window.location.hostname.toLowerCase();
                       const isHexova =
