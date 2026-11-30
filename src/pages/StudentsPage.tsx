@@ -20,7 +20,6 @@ import { DPDP_NOTICE_VERSION } from '../components/ParentalConsentGate';
 import BlurText from '../components/reactbits/BlurText';
 import ClickSpark from '../components/reactbits/ClickSpark';
 import CountUp from '../components/reactbits/CountUp';
-import Magnet from '../components/reactbits/Magnet';
 import SpotlightCard from '../components/reactbits/SpotlightCard';
 import { callAdminApi } from '../services/adminApi';
 import { useTransport } from '../services/realtimeStore';
@@ -391,17 +390,16 @@ export const StudentsPage: React.FC = () => {
             <Download className="h-3.5 w-3.5" />
             Export
           </button>
-          <Magnet padding={12} magnetStrength={0.18}>
-            <ClickSpark sparkColor="#F59E0B" sparkRadius={16}>
-              <button
-                onClick={openNew}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#141820] hover:bg-slate-800 text-[#FAF8F3] text-xs font-semibold shadow-sm cursor-pointer"
-              >
-                <Plus className="h-4 w-4 text-[#F59E0B]" />
-                Add Student
-              </button>
-            </ClickSpark>
-          </Magnet>
+          <ClickSpark sparkColor="#F59E0B" sparkRadius={16}>
+            <button
+              type="button"
+              onClick={openNew}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#141820] hover:bg-slate-800 text-[#FAF8F3] text-xs font-semibold shadow-sm cursor-pointer"
+            >
+              <Plus className="h-4 w-4 text-[#F59E0B]" />
+              Add Student
+            </button>
+          </ClickSpark>
         </div>
       </div>
 

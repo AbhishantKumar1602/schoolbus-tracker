@@ -238,8 +238,14 @@ function parseSubdomainSlug(hostname: string): string | null {
 
 function parseUrlSlug(): { isRoot: boolean; slug: string | null } {
   try {
-    const subSlug = parseSubdomainSlug(window.location.hostname);
+    const host = window.location.hostname.trim().toLowerCase();
+    const subSlug = parseSubdomainSlug(host);
     if (subSlug) return { isRoot: false, slug: subSlug };
+
+    // On production root domain (bustracker.hexova.blog), only allow subdomain routing
+    if (host === 'bustracker.hexova.blog' || host === 'www.bustracker.hexova.blog') {
+      return { isRoot: true, slug: null };
+    }
 
     const rawPath = window.location.pathname.replace(/^\/+|\/+$/g, '');
     const pathSeg = sanitizeSlug(rawPath.split('/')[0] || '');
