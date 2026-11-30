@@ -23,6 +23,11 @@ import {
 } from 'lucide-react';
 import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
 import { ParentalConsentGate } from '../components/ParentalConsentGate';
+import BlurText from '../components/reactbits/BlurText';
+import ClickSpark from '../components/reactbits/ClickSpark';
+import ShinyText from '../components/reactbits/ShinyText';
+import SpotlightCard from '../components/reactbits/SpotlightCard';
+import StatusMark from '../components/reactbits/StatusMark';
 import { useTransport } from '../services/realtimeStore';
 import type { Student } from '../types/models';
 import { formatDistance, getDistanceKm, getIstDateIso } from '../utils/geo';
@@ -138,6 +143,9 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   const busLat = isBusActive ? bus?.liveLocation?.lat : undefined;
   const busLng = isBusActive ? bus?.liveLocation?.lng : undefined;
   const busGps = getGpsSignalStatus(isBusActive ? bus?.liveLocation : undefined, now);
+  const hasLiveFix = student?.parentalConsent?.status === 'granted' &&
+    busGps.isLive && busLat !== undefined && busLng !== undefined;
+  const liveEtaRoute = hasLiveFix && roadRoute && !roadRoute.isFallback ? roadRoute : null;
 
   const busOpenAlerts = alerts.filter((a) => !a.resolved && a.busId === bus?.id);
   const myRequests = pickupRequests.filter((r) => r.studentId === student?.id);
@@ -185,7 +193,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
   // Run the same OSRM Trip Optimizer as the Driver so stop order matches Driver's pathway
   useEffect(() => {
-    if (!activeTrip || busLat === undefined || busLng === undefined || busTargetStopsRaw.length < 2) {
+    if (!hasLiveFix || !activeTrip || busLat === undefined || busLng === undefined || busTargetStopsRaw.length < 2) {
       setOsrmOrderedIds(busTargetStopsRaw.map((x) => x.id));
       return;
     }
@@ -202,7 +210,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [busStopsSetKey]);
+  }, [busStopsSetKey, hasLiveFix]);
 
   const orderedBusStops = useMemo(() => {
     if (!activeTrip || busTargetStopsRaw.length <= 1) return busTargetStopsRaw;
@@ -268,7 +276,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
   // Fetch true stop-by-stop road-following route + accurate ETA (debounced >=25s or >150m move)
   useEffect(() => {
-    if (routeWaypoints.length < 2) {
+    if (!hasLiveFix || routeWaypoints.length < 2) {
+      lastOsrmFetchRef.current = null;
       setRoadRoute(null);
       return;
     }
@@ -296,7 +305,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [routeWaypointsKey]);
+  }, [routeWaypointsKey, hasLiveFix]);
 
   const handleSignIn = (e: React.FormEvent) => {
     e.preventDefault();
@@ -502,7 +511,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   }
 
   const distToPickupKm =
-    busLat !== undefined && busLng !== undefined
+    hasLiveFix && busLat !== undefined && busLng !== undefined
       ? getDistanceKm(busLat, busLng, pickupLat, pickupLng)
       : null;
 
@@ -537,16 +546,16 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
       sublabel: student.homeAddress,
       kind: isApproaching ? 'pickup_near' : 'pickup',
     },
-    ...(isBusActive && bus && bus.liveLocation
+    ...(isBusActive && bus && bus.liveLocation?.gpsActive === true
       ? [
           {
             id: bus.id,
             lat: bus.liveLocation.lat,
             lng: bus.liveLocation.lng,
-            label: `MY BUS • ${bus.busNumber}`,
-            sublabel: `Assigned Bus • ${driver?.name || 'Driver'}${
-              roadRoute ? ` • Reaches in ~${formatEtaMinutes(roadRoute.durationSeconds)}` : ''
-            }`,
+            label: hasLiveFix ? `MY BUS • ${bus.busNumber}` : `LAST KNOWN • ${bus.busNumber}`,
+            sublabel: hasLiveFix
+              ? `Assigned Bus • ${driver?.name || 'Driver'}${liveEtaRoute ? ` • ETA ~${formatEtaMinutes(liveEtaRoute.durationSeconds)}` : ''}`
+              : `Location last updated ${busGps.ageText}. Not live.`,
             kind: 'bus_assigned' as const,
           },
         ]
@@ -591,7 +600,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
       )}
 
       {/* Top Student Header Card */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-4 shadow-sm space-y-3">
+      <SpotlightCard
+        theme="light"
+        spotlightColor="rgba(79, 70, 229, 0.12)"
+        borderGlow={0.35}
+        className="!rounded-3xl !p-4 border border-slate-200"
+      >
+        <div className="space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-11 w-11 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
@@ -599,7 +614,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-base font-extrabold text-slate-900 truncate">{student.name}</h1>
+                <BlurText
+                  text={student.name}
+                  animateBy="words"
+                  delay={30}
+                  trigger="load"
+                  className="text-base font-extrabold text-[#141820] truncate"
+                />
                 <span className="text-[11px] font-semibold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md">
                   Class {student.className}-{student.section}
                 </span>
@@ -681,8 +702,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               <BusIcon className="h-5 w-5 text-blue-600 shrink-0" />
               <div>
                 <div className="text-xs font-extrabold text-blue-950">
-                  On Board {bus.busNumber} • Reaches {liveDestination.label}{' '}
-                  {roadRoute ? `in ~${formatEtaMinutes(roadRoute.durationSeconds)}` : 'soon'}
+                  On Board {bus.busNumber}
+                  {liveEtaRoute ? ` • ETA to ${liveDestination.label}: ~${formatEtaMinutes(liveEtaRoute.durationSeconds)}` : ''}
                 </div>
                 <div className="text-xs text-blue-700 mt-0.5">
                   {myAttendance?.inTime
@@ -691,7 +712,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         minute: '2-digit',
                       })}`
                     : 'On bus'}
-                  {roadRoute ? ` • ${formatDistance(roadRoute.distanceMeters / 1000)} by route` : ''}
+                  {liveEtaRoute ? ` • ${formatDistance(liveEtaRoute.distanceMeters / 1000)} by route` : ' • Live ETA unavailable'}
                 </div>
               </div>
             </div>
@@ -734,15 +755,15 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               />
               <div>
                 <div className="text-xs font-extrabold text-slate-900">
-                  {roadRoute
-                    ? `${bus.busNumber} reaches you in ~${formatEtaMinutes(
-                        roadRoute.durationSeconds
-                      )}`
-                    : `${bus.busNumber} is On the Way`}
+                  {liveEtaRoute
+                    ? `${bus.busNumber} reaches you in ~${formatEtaMinutes(liveEtaRoute.durationSeconds)}`
+                    : hasLiveFix
+                    ? `${bus.busNumber} is on the way`
+                    : 'Trip in progress · live location unavailable'}
                 </div>
                 <div className="text-xs text-slate-600 mt-0.5">
-                  {roadRoute
-                    ? `${formatDistance(roadRoute.distanceMeters / 1000)} along bus route`
+                  {liveEtaRoute
+                    ? `${formatDistance(liveEtaRoute.distanceMeters / 1000)} along bus route`
                     : distToPickupKm !== null
                     ? `${formatDistance(distToPickupKm)} away`
                     : 'Waiting for live GPS'}
@@ -757,11 +778,12 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   : 'bg-indigo-600 text-white'
               }`}
             >
-              {isApproaching ? nearMeBadgeLabel : 'En Route'}
+              {isApproaching ? nearMeBadgeLabel : hasLiveFix ? 'En Route' : 'No Live ETA'}
             </span>
           </div>
         )}
-      </div>
+        </div>
+      </SpotlightCard>
 
       {/* Bus Delay / Breakdown Alerts for Parent */}
       {busOpenAlerts.length > 0 && (
@@ -857,14 +879,21 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
         </button>
       </div>
 
-      {/* TAB 1: LIVE TRACKING MAP (ALL BUSES + ASSIGNED BUS HIGHLIGHTED) */}
+      {/* TAB 1: TRACKING MAP (ASSIGNED BUS ONLY) */}
       {activeTab === 'track' && (
         <div className="space-y-3">
-          <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5 shadow-sm">
+          <SpotlightCard
+            theme="light"
+            spotlightColor="rgba(79, 70, 229, 0.11)"
+            borderGlow={0.3}
+            className="!rounded-2xl !p-3 border border-[#E6E1D6] shadow-sm"
+          >
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-xs font-extrabold text-slate-900">
-                  Live Bus Tracking
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#141820]">
+                  <StatusMark decorative status={hasLiveFix ? 'running' : 'pending'} progress={1} color={hasLiveFix ? '#047857' : '#D97706'} size={14} />
+                  <ShinyText text="Live Bus Tracking" color="#141820" shineColor="#4f46e5" speed={3.2} className="text-xs font-extrabold" />
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
                   <span className="inline-flex items-center gap-1">
@@ -894,9 +923,9 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                     {busGps.label} • {busGps.ageText}
                   </span>
                 )}
-                {roadRoute && isBusActive && (
+                {liveEtaRoute && (
                   <span className="text-xs font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-xl">
-                    ~{formatEtaMinutes(roadRoute.durationSeconds)}
+                    ~{formatEtaMinutes(liveEtaRoute.durationSeconds)}
                   </span>
                 )}
               </div>
@@ -906,7 +935,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               center={[busLat ?? pickupLat, busLng ?? pickupLng]}
               zoom={14}
               pins={mapPins}
-              activeRoutePolyline={activeTrip ? roadRoute?.coordinates : undefined}
+              activeRoutePolyline={liveEtaRoute?.coordinates}
               fitBoundsPoints={fitBoundsPoints}
               fitKey={`student-${bus?.id || ''}-${liveDestination.label}`}
               className="h-[340px] sm:h-[400px] w-full rounded-xl overflow-hidden border border-slate-200"
@@ -935,6 +964,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               </div>
             </div>
           </div>
+          </SpotlightCard>
 
           {/* Assigned Bus, Driver & Attendant Trust Card */}
           <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm">
@@ -989,19 +1019,21 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={!activeTrip || (myStatus !== 'waiting' && myStatus !== 'absent')}
-              onClick={handleToggleAbsent}
-              className={`min-h-[44px] flex items-center justify-center gap-2 py-3.5 px-3 rounded-2xl text-xs font-bold border shadow-sm transition disabled:opacity-45 ${
-                myStatus === 'absent'
-                  ? 'bg-amber-50 border-amber-300 text-amber-900'
-                  : 'bg-white hover:bg-rose-50 border-slate-200 text-rose-700'
-              }`}
-            >
-              <CalendarX2 className="h-4 w-4 shrink-0" />
-              {myStatus === 'absent' ? t.undoAbsent : t.markAbsentToday}
-            </button>
+            <ClickSpark sparkColor="#e11d48" sparkRadius={14}>
+              <button
+                type="button"
+                disabled={!activeTrip || (myStatus !== 'waiting' && myStatus !== 'absent')}
+                onClick={handleToggleAbsent}
+                className={`w-full min-h-[44px] flex items-center justify-center gap-2 py-3.5 px-3 rounded-2xl text-xs font-bold border shadow-sm transition disabled:opacity-45 cursor-pointer ${
+                  myStatus === 'absent'
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-white hover:bg-rose-50 border-slate-200 text-rose-700'
+                }`}
+              >
+                <CalendarX2 className="h-4 w-4 shrink-0" />
+                {myStatus === 'absent' ? t.undoAbsent : t.markAbsentToday}
+              </button>
+            </ClickSpark>
 
             {school.phone && (
               <a

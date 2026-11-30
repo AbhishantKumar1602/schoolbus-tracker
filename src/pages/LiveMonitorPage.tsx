@@ -22,6 +22,9 @@ import {
   WifiOff,
   Wrench,
 } from 'lucide-react';
+import BlurText from '../components/reactbits/BlurText';
+import CountUp from '../components/reactbits/CountUp';
+import SpotlightCard from '../components/reactbits/SpotlightCard';
 import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
 import type { AdminTab } from '../components/MobileShell';
 import { useTransport } from '../services/realtimeStore';
@@ -78,11 +81,13 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
     pickupRequests,
     school,
     resolveAlert,
+    acknowledgeSos,
     reassignRouteToBackupBus,
     publishAnnouncement,
     deleteAnnouncement,
   } = useTransport();
 
+  const [alertActionError, setAlertActionError] = useState('');
   const [focusedBusId, setFocusedBusId] = useState<string | null>(null);
   const [showStopsOnMap, setShowStopsOnMap] = useState(false);
   const [expandedRosterBusId, setExpandedRosterBusId] = useState<string | null>(null);
@@ -249,7 +254,13 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
           <div className="text-[11px] uppercase tracking-wider text-blue-600 font-bold">
             School Transport Dashboard
           </div>
-          <div className="text-base font-extrabold text-slate-900">{school.name}</div>
+          <BlurText
+            text={school.name}
+            animateBy="words"
+            delay={35}
+            trigger="load"
+            className="text-base font-extrabold text-slate-900"
+          />
           <div className="text-xs text-slate-500">{school.address}</div>
         </div>
         {onNavigate && (
@@ -322,39 +333,61 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="bg-white border border-slate-200 rounded-2xl p-3">
+        <SpotlightCard
+          theme="light"
+          spotlightColor="rgba(16, 185, 129, 0.14)"
+          borderGlow={0.35}
+          className="!rounded-2xl !p-3 border border-slate-200"
+        >
           <div className="text-xs text-slate-500 font-medium">Live GPS Buses</div>
           <div className="text-xl font-extrabold text-emerald-600 mt-0.5">
-            {liveGpsCount}{' '}
+            <CountUp to={liveGpsCount} trigger="load" duration={0.6} />{' '}
             <span className="text-xs font-normal text-slate-500">
               / {buses.length} ({runningCount} on duty)
             </span>
           </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-3">
+        </SpotlightCard>
+        <SpotlightCard
+          theme="light"
+          spotlightColor="rgba(59, 130, 246, 0.14)"
+          borderGlow={0.35}
+          className="!rounded-2xl !p-3 border border-slate-200"
+        >
           <div className="text-[11px] text-slate-500 font-medium">Total Students</div>
-          <div className="text-xl font-extrabold text-slate-900 mt-0.5">{students.length}</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-3">
+          <div className="text-xl font-extrabold text-slate-900 mt-0.5">
+            <CountUp to={students.length} trigger="load" duration={0.6} />
+          </div>
+        </SpotlightCard>
+        <SpotlightCard
+          theme="light"
+          spotlightColor="rgba(244, 63, 94, 0.14)"
+          borderGlow={0.35}
+          className="!rounded-2xl !p-3 border border-slate-200"
+        >
           <div className="text-[11px] text-slate-500 font-medium">Open Alerts</div>
           <div
             className={`text-xl font-extrabold mt-0.5 ${
               openAlerts.length > 0 ? 'text-rose-600' : 'text-slate-900'
             }`}
           >
-            {openAlerts.length}
+            <CountUp to={openAlerts.length} trigger="load" duration={0.6} />
           </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-3">
+        </SpotlightCard>
+        <SpotlightCard
+          theme="light"
+          spotlightColor="rgba(245, 158, 11, 0.14)"
+          borderGlow={0.35}
+          className="!rounded-2xl !p-3 border border-slate-200"
+        >
           <div className="text-[11px] text-slate-500 font-medium">Pickup Requests</div>
           <div
             className={`text-xl font-extrabold mt-0.5 ${
               pendingPickups > 0 ? 'text-amber-600' : 'text-slate-900'
             }`}
           >
-            {pendingPickups}
+            <CountUp to={pendingPickups} trigger="load" duration={0.6} />
           </div>
-        </div>
+        </SpotlightCard>
       </div>
 
       {/* Clean Live Fleet Map */}
@@ -414,6 +447,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
             <AlertTriangle className="h-4 w-4 text-rose-600" />
             Live Alerts ({openAlerts.length})
           </h3>
+          {alertActionError && <p role="alert" className="text-xs font-semibold text-rose-800">{alertActionError}</p>}
           {openAlerts.map((alert) => {
             const style = getAlertStyle(alert.type);
             const Icon = style.Icon;
@@ -457,7 +491,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                             Call Driver
                           </a>
                         )}
-                        {alertBus?.liveLocation && (
+                        {alertBus?.liveLocation?.gpsActive === true && (
                           <a
                             href={`https://www.google.com/maps/search/?api=1&query=${alertBus.liveLocation.lat},${alertBus.liveLocation.lng}`}
                             target="_blank"
@@ -465,7 +499,7 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                             className="inline-flex items-center gap-1 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 px-2.5 py-1.5 rounded-xl text-xs font-bold"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
-                            Maps
+                            {getGpsSignalStatus(alertBus.liveLocation, now).isLive ? 'Open bus location' : 'Open last known bus location'}
                           </a>
                         )}
                       </>
@@ -485,12 +519,24 @@ export const LiveMonitorPage: React.FC<LiveMonitorPageProps> = ({ onNavigate }) 
                         Switch Bus
                       </button>
                     )}
+                  {alert.type === 'sos' && alert.acknowledgedAt && (
+                    <span className="text-xs font-semibold text-emerald-800">Acknowledged</span>
+                  )}
                   <button
-                    onClick={() => resolveAlert(alert.id)}
+                    type="button"
+                    onClick={async () => {
+                      setAlertActionError('');
+                      try {
+                        if (alert.type === 'sos' && !alert.acknowledgedAt) await acknowledgeSos(alert.id);
+                        else await resolveAlert(alert.id);
+                      } catch {
+                        setAlertActionError('Could not confirm the alert update. Check your connection.');
+                      }
+                    }}
                     className="inline-flex items-center gap-1 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 px-2.5 py-1.5 rounded-xl text-xs font-semibold"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                    Resolve
+                    {alert.type === 'sos' && !alert.acknowledgedAt ? 'Acknowledge SOS' : 'Resolve'}
                   </button>
                 </div>
               </div>

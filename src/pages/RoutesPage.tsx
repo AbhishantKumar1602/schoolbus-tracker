@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { CalendarOff, MapPin, Plus, School, Trash2, Navigation, X } from 'lucide-react';
 import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
+import BlurText from '../components/reactbits/BlurText';
+import ClickSpark from '../components/reactbits/ClickSpark';
+import Magnet from '../components/reactbits/Magnet';
+import SpotlightCard from '../components/reactbits/SpotlightCard';
+import StatusMark from '../components/reactbits/StatusMark';
 import { useTransport } from '../services/realtimeStore';
 import type { Route, RouteStop } from '../types/models';
 import { isValidPhone, sanitizePhoneInput } from '../utils/validation';
@@ -145,17 +150,26 @@ export const RoutesPage: React.FC = () => {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Routes & Pinned Stops</h2>
+          <BlurText as="h2" text="Routes & Pinned Stops" animateBy="words" delay={40} trigger="load" className="text-lg font-extrabold text-[#141820]" />
           <p className="text-xs text-slate-500">Tap the map to pin pickup stops or update School drop</p>
         </div>
       </div>
 
       {/* Light Fixed School Drop Card */}
-      <div className="bg-white border border-blue-200 rounded-2xl p-4 space-y-3 shadow-sm">
+      <SpotlightCard
+        theme="light"
+        spotlightColor="rgba(29, 78, 216, 0.12)"
+        borderGlow={0.35}
+        className="!rounded-2xl !p-4 border border-[#E6E1D6] shadow-sm"
+      >
+      <div className="space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 relative">
               <School className="h-5 w-5" />
+              <span className="absolute -bottom-1 -right-1 bg-white rounded-full p-0.5 shadow-xs">
+                <StatusMark decorative status="done" doneColor="#047857" size={10} />
+              </span>
             </div>
             <div>
               <div className="text-sm font-extrabold text-slate-900">{school.name} (Fixed Drop)</div>
@@ -319,6 +333,7 @@ export const RoutesPage: React.FC = () => {
           )}
         </div>
       </div>
+      </SpotlightCard>
 
       {routeError && (
         <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium px-3.5 py-2.5 rounded-xl">
@@ -352,18 +367,28 @@ export const RoutesPage: React.FC = () => {
             placeholder="New route name"
             className="border border-slate-200 bg-white rounded-xl px-3 py-2 text-xs flex-1"
           />
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1 bg-slate-900 text-white px-3 py-2 rounded-xl text-xs font-semibold shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Route
-          </button>
+          <Magnet padding={10} magnetStrength={0.18}>
+            <ClickSpark sparkColor="#F59E0B" sparkRadius={14}>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 bg-[#141820] hover:bg-slate-800 text-[#FAF8F3] px-3 py-2 rounded-xl text-xs font-semibold shrink-0 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#F59E0B]" />
+                Route
+              </button>
+            </ClickSpark>
+          </Magnet>
         </form>
       </div>
 
       {/* Interactive Map */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-3">
+      <SpotlightCard
+        theme="light"
+        spotlightColor="rgba(217, 119, 6, 0.1)"
+        borderGlow={0.3}
+        className="!rounded-2xl !p-3 border border-[#E6E1D6] shadow-sm"
+      >
+      <div className="space-y-3">
         {pinMode !== 'none' && (
           <div className="bg-blue-50 border border-blue-200 text-blue-800 text-xs font-medium px-3 py-2 rounded-xl flex items-center justify-between">
             <span>
@@ -474,6 +499,7 @@ export const RoutesPage: React.FC = () => {
           </div>
         )}
       </div>
+      </SpotlightCard>
     </div>
   );
 };

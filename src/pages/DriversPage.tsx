@@ -11,6 +11,12 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
+import BlurText from '../components/reactbits/BlurText';
+import ClickSpark from '../components/reactbits/ClickSpark';
+import CountUp from '../components/reactbits/CountUp';
+import Magnet from '../components/reactbits/Magnet';
+import SpotlightCard from '../components/reactbits/SpotlightCard';
+import StatusMark from '../components/reactbits/StatusMark';
 import { useTransport } from '../services/realtimeStore';
 import type { Driver } from '../types/models';
 import { useEscapeKey } from '../utils/useEscapeKey';
@@ -128,18 +134,22 @@ export const DriversPage: React.FC = () => {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Drivers</h2>
+          <BlurText as="h2" text="Drivers" animateBy="words" delay={40} trigger="load" className="text-lg font-extrabold text-[#141820]" />
           <p className="text-xs text-slate-500">
             Admin-managed driver accounts, portal credentials & licenses
           </p>
         </div>
-        <button
-          onClick={openNew}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm"
-        >
-          <Plus className="h-4 w-4" />
-          Add Driver
-        </button>
+        <Magnet padding={14} magnetStrength={4}>
+          <ClickSpark sparkColor="#F59E0B" sparkCount={8} sparkRadius={16}>
+            <button
+              onClick={openNew}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#141820] hover:bg-[#1E293B] text-[#FAF8F3] text-xs font-semibold shadow-sm transition cursor-pointer"
+            >
+              <Plus className="h-4 w-4 text-[#F59E0B]" />
+              Add Driver
+            </button>
+          </ClickSpark>
+        </Magnet>
       </div>
 
       {driverError && !editing && (
@@ -148,16 +158,34 @@ export const DriversPage: React.FC = () => {
         </div>
       )}
 
+      {/* Animated Drivers KPI Strip */}
+      <div className="grid grid-cols-3 gap-2.5">
+        <SpotlightCard theme="light" spotlightColor="rgba(29, 78, 216, 0.12)" borderGlow={0.3} className="!rounded-2xl !p-3 border border-[#E6E1D6]">
+          <div className="text-[11px] font-bold uppercase text-slate-500">Total Drivers</div>
+          <div className="text-xl font-black text-[#141820] mt-0.5"><CountUp to={drivers.length} duration={0.8} trigger="load" /></div>
+        </SpotlightCard>
+        <SpotlightCard theme="light" spotlightColor="rgba(4, 120, 87, 0.14)" borderGlow={0.3} className="!rounded-2xl !p-3 border border-[#E6E1D6]">
+          <div className="text-[11px] font-bold uppercase text-emerald-700">Active</div>
+          <div className="text-xl font-black text-[#047857] mt-0.5"><CountUp to={drivers.filter((d) => d.active).length} duration={0.8} trigger="load" /></div>
+        </SpotlightCard>
+        <SpotlightCard theme="light" spotlightColor="rgba(217, 119, 6, 0.14)" borderGlow={0.3} className="!rounded-2xl !p-3 border border-[#E6E1D6]">
+          <div className="text-[11px] font-bold uppercase text-amber-700">Police Verified</div>
+          <div className="text-xl font-black text-[#B45309] mt-0.5"><CountUp to={drivers.filter((d) => d.policeVerificationStatus === 'verified').length} duration={0.8} trigger="load" /></div>
+        </SpotlightCard>
+      </div>
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {drivers.map((driver) => {
           const bus = buses.find((b) => b.driverId === driver.id);
           return (
-            <div
+            <SpotlightCard
               key={driver.id}
-              className={`bg-white border rounded-2xl p-4 shadow-sm space-y-3 ${
-                driver.active ? 'border-slate-200' : 'border-slate-200 opacity-65'
-              }`}
+              theme="light"
+              spotlightColor={driver.active ? 'rgba(29, 78, 216, 0.12)' : 'rgba(100, 116, 139, 0.08)'}
+              borderGlow={0.32}
+              className={`!rounded-2xl !p-4 border border-[#E6E1D6] shadow-sm ${driver.active ? '' : 'opacity-70'}`}
             >
+            <div className="space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-3">
                   <div
@@ -173,12 +201,13 @@ export const DriversPage: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-sm text-slate-900">{driver.name}</span>
                       <span
-                        className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                        className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full ${
                           driver.active
                             ? 'bg-emerald-100 text-emerald-700'
                             : 'bg-slate-200 text-slate-600'
                         }`}
                       >
+                        <StatusMark decorative status={driver.active ? 'running' : 'pending'} progress={1} color={driver.active ? '#047857' : '#64748b'} size={10} />
                         {driver.active ? 'Active' : 'Inactive'}
                       </span>
                     </div>
@@ -299,6 +328,7 @@ export const DriversPage: React.FC = () => {
                 </button>
               </div>
             </div>
+            </SpotlightCard>
           );
         })}
       </div>

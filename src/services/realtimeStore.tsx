@@ -23,6 +23,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { getDistanceKm, getDistanceToRouteKm } from '../utils/geo';
+import { withinIncidentDeadline, type IncidentReceipt } from '../utils/incidentDelivery';
 import { callAdminApi } from './adminApi';
 import { auth, db, isFirebaseConfigured } from './firebase';
 import {
@@ -38,6 +39,11 @@ import {
   SEED_STUDENTS,
   SEED_TRIPS,
 } from './seedData';
+import {
+  createShowcaseSnapshot,
+  parseShowcaseMode,
+  type ShowcaseMode,
+} from './showcaseData';
 import type {
   AdminUser,
   AlertItem,
@@ -88,6 +94,9 @@ interface LocalStorePayload {
 
 interface TransportContextValue {
   isCloudSync: boolean;
+  showcaseMode: ShowcaseMode | null;
+  enterShowcaseMode: (mode: ShowcaseMode, tab?: string) => void;
+  exitShowcaseMode: () => void;
   authLoading: boolean;
   isRootPortal: boolean;
   unknownSchoolSlug: string | null;
@@ -143,15 +152,15 @@ interface TransportContextValue {
   ) => Promise<void>;
   endTripWithSafety: (tripId: string) => Promise<void>;
   reassignRouteToBackupBus: (routeId: string, newBusId: string) => Promise<void>;
-  triggerDriverSos: (busId: string, driverName: string, lat: number, lng: number) => Promise<void>;
   reportDriverIncident: (
     busId: string,
     driverName: string,
     type: 'sos' | 'breakdown' | 'delay',
     note: string,
-    lat: number,
-    lng: number
-  ) => Promise<void>;
+    location?: { lat: number; lng: number }
+  ) => Promise<IncidentReceipt>;
+  watchIncidentAcknowledgement: (id: string, onAcknowledged: () => void) => () => void;
+  acknowledgeSos: (id: string) => Promise<void>;
   resolveAlert: (id: string) => Promise<void>;
   publishAnnouncement: (title: string, message: string, busId?: string) => Promise<void>;
   deleteAnnouncement: (id: string) => Promise<void>;
@@ -210,8 +219,28 @@ function loadOrganizations(): Organization[] {
   return initial;
 }
 
+function parseSubdomainSlug(hostname: string): string | null {
+  const host = hostname.trim().toLowerCase();
+  if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return null;
+  if (host.endsWith('.vercel.app')) return null;
+
+  // Support <school>.bustracker.hexova.blog (or <campus>.<school>.bustracker.hexova.blog)
+  const rootSuffix = '.bustracker.hexova.blog';
+  if (host.endsWith(rootSuffix)) {
+    const sub = host.slice(0, -rootSuffix.length);
+    const firstLabel = sanitizeSlug(sub.split('.')[0] || '');
+    if (firstLabel && firstLabel !== 'www' && firstLabel !== 'superadmin') {
+      return firstLabel;
+    }
+  }
+  return null;
+}
+
 function parseUrlSlug(): { isRoot: boolean; slug: string | null } {
   try {
+    const subSlug = parseSubdomainSlug(window.location.hostname);
+    if (subSlug) return { isRoot: false, slug: subSlug };
+
     const rawPath = window.location.pathname.replace(/^\/+|\/+$/g, '');
     const pathSeg = sanitizeSlug(rawPath.split('/')[0] || '');
     if (pathSeg && pathSeg !== 'superadmin') return { isRoot: false, slug: pathSeg };
@@ -305,48 +334,78 @@ function getInitialTenantData(slug: string, orgName: string): LocalStorePayload 
 }
 
 export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [organizations, setOrganizations] = useState<Organization[]>(() => loadOrganizations());
-  const initialRoute = parsePortalRoute(organizations);
-  const [isRootPortal, setIsRootPortal] = useState<boolean>(initialRoute.isRootPortal);
-  const [unknownSchoolSlug, setUnknownSchoolSlug] = useState<string | null>(
-    initialRoute.unknownSchoolSlug
+  const [showcaseMode, setShowcaseMode] = useState<ShowcaseMode | null>(() =>
+    typeof window !== 'undefined' ? parseShowcaseMode(window.location.search) : null
   );
-  const [activeOrgSlug, setActiveOrgSlug] = useState<string>(initialRoute.slug);
+  const initialShowcase = React.useMemo(
+    () => (showcaseMode ? createShowcaseSnapshot(showcaseMode) : null),
+    // Only used for initial state hydration on first render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const [organizations, setOrganizations] = useState<Organization[]>(() =>
+    initialShowcase ? initialShowcase.organizations : loadOrganizations()
+  );
+  const initialRoute = parsePortalRoute(organizations);
+  const [isRootPortal, setIsRootPortal] = useState<boolean>(() =>
+    initialShowcase ? initialShowcase.isRootPortal : initialRoute.isRootPortal
+  );
+  const [unknownSchoolSlug, setUnknownSchoolSlug] = useState<string | null>(() =>
+    initialShowcase ? initialShowcase.unknownSchoolSlug : initialRoute.unknownSchoolSlug
+  );
+  const [activeOrgSlug, setActiveOrgSlug] = useState<string>(() =>
+    initialShowcase ? initialShowcase.activeOrg.slug : initialRoute.slug
+  );
   const activeOrg =
     organizations.find((o) => o.slug === activeOrgSlug) || organizations[0] || DEFAULT_ORG;
 
-  const [authLoading, setAuthLoading] = useState(true);
-  const [session, setSession] = useState<PortalSession | null>(null);
+  const [authLoading, setAuthLoading] = useState(() => !initialShowcase);
+  const [session, setSession] = useState<PortalSession | null>(() =>
+    initialShowcase ? initialShowcase.session : null
+  );
 
   const [school, setSchool] = useState<SchoolConfig>(() =>
-    isFirebaseConfigured ? createBlankSchoolConfig('', '') : DEFAULT_SCHOOL
+    initialShowcase
+      ? initialShowcase.school
+      : isFirebaseConfigured
+      ? createBlankSchoolConfig('', '')
+      : DEFAULT_SCHOOL
   );
   const [levels, setLevels] = useState<TransportLevel[]>(() =>
-    isFirebaseConfigured ? [] : SEED_LEVELS
+    initialShowcase ? initialShowcase.levels : isFirebaseConfigured ? [] : SEED_LEVELS
   );
   const [drivers, setDrivers] = useState<Driver[]>(() =>
-    isFirebaseConfigured ? [] : SEED_DRIVERS
+    initialShowcase ? initialShowcase.drivers : isFirebaseConfigured ? [] : SEED_DRIVERS
   );
   const [buses, setBuses] = useState<Bus[]>(() =>
-    isFirebaseConfigured ? [] : SEED_BUSES
+    initialShowcase ? initialShowcase.buses : isFirebaseConfigured ? [] : SEED_BUSES
   );
   const [routes, setRoutes] = useState<Route[]>(() =>
-    isFirebaseConfigured ? [] : SEED_ROUTES
+    initialShowcase ? initialShowcase.routes : isFirebaseConfigured ? [] : SEED_ROUTES
   );
   const [students, setStudents] = useState<Student[]>(() =>
-    isFirebaseConfigured ? [] : SEED_STUDENTS
+    initialShowcase ? initialShowcase.students : isFirebaseConfigured ? [] : SEED_STUDENTS
   );
   const [trips, setTrips] = useState<Trip[]>(() =>
-    isFirebaseConfigured ? [] : SEED_TRIPS
+    initialShowcase ? initialShowcase.trips : isFirebaseConfigured ? [] : SEED_TRIPS
   );
   const [pickupRequests, setPickupRequests] = useState<PickupChangeRequest[]>(() =>
-    isFirebaseConfigured ? [] : SEED_PICKUP_REQUESTS
+    initialShowcase
+      ? initialShowcase.pickupRequests
+      : isFirebaseConfigured
+      ? []
+      : SEED_PICKUP_REQUESTS
   );
   const [alerts, setAlerts] = useState<AlertItem[]>(() =>
-    isFirebaseConfigured ? [] : SEED_ALERTS
+    initialShowcase ? initialShowcase.alerts : isFirebaseConfigured ? [] : SEED_ALERTS
   );
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>(() =>
+    initialShowcase ? initialShowcase.announcements : []
+  );
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
+    initialShowcase ? initialShowcase.auditLogs : []
+  );
 
   const channelRef = React.useRef<BroadcastChannel | null>(null);
   const syncVersionRef = React.useRef<number>(0);
@@ -368,8 +427,64 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       : null;
 
+  const applyShowcaseSnapshot = useCallback((mode: ShowcaseMode) => {
+    const snap = createShowcaseSnapshot(mode);
+    setShowcaseMode(mode);
+    setOrganizations(snap.organizations);
+    setIsRootPortal(snap.isRootPortal);
+    setUnknownSchoolSlug(snap.unknownSchoolSlug);
+    setActiveOrgSlug(snap.activeOrg.slug);
+    setSession(snap.session);
+    setAuthLoading(false);
+    setSchool(snap.school);
+    setLevels(snap.levels);
+    setDrivers(snap.drivers);
+    setBuses(snap.buses);
+    setRoutes(snap.routes);
+    setStudents(snap.students);
+    setTrips(snap.trips);
+    setPickupRequests(snap.pickupRequests);
+    setAlerts(snap.alerts);
+    setAnnouncements(snap.announcements);
+    setAuditLogs(snap.auditLogs);
+  }, []);
+
+  const enterShowcaseMode = useCallback(
+    (mode: ShowcaseMode, tab?: string) => {
+      const nextUrl = tab
+        ? `/?showcase=${encodeURIComponent(mode)}&tab=${encodeURIComponent(tab)}`
+        : `/?showcase=${encodeURIComponent(mode)}`;
+      window.history.pushState({}, '', nextUrl);
+      applyShowcaseSnapshot(mode);
+    },
+    [applyShowcaseSnapshot]
+  );
+
+  const exitShowcaseMode = useCallback(() => {
+    window.history.pushState({}, '', '/');
+    setShowcaseMode(null);
+    setSession(null);
+    setIsRootPortal(true);
+    setUnknownSchoolSlug(null);
+    setOrganizations(loadOrganizations());
+    if (isFirebaseConfigured) {
+      setSchool(createBlankSchoolConfig('', ''));
+      setLevels([]);
+      setDrivers([]);
+      setBuses([]);
+      setRoutes([]);
+      setStudents([]);
+      setTrips([]);
+      setPickupRequests([]);
+      setAlerts([]);
+      setAnnouncements([]);
+      setAuditLogs([]);
+    }
+  }, []);
+
   const persistLocal = useCallback(
     (next: LocalStorePayload) => {
+      if (showcaseMode) return;
       localStorage.setItem(getTenantStorageKey(activeOrgSlug), JSON.stringify(next));
       channelRef.current?.postMessage({ type: 'SYNC', payload: next });
       // Push to Vite local dev sync server so Chrome <-> Firefox <-> Admin/Student stay live-synced
@@ -386,7 +501,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         })
         .catch(() => {});
     },
-    [activeOrgSlug]
+    [activeOrgSlug, showcaseMode]
   );
 
   // Role-scoped organization registry sync:
@@ -394,6 +509,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // - School Admin reads only `organizations/{activeOrgSlug}`
   // - Unauthenticated / Driver / Student read only non-PII `orgPublic`
   useEffect(() => {
+    if (showcaseMode) return;
     if (!isFirebaseConfigured || !db) return;
     const firestore = db;
 
@@ -493,10 +609,19 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       () => {}
     );
     return () => unsub();
-  }, [session?.role, activeOrgSlug]);
+  }, [session?.role, activeOrgSlug, showcaseMode]);
 
   useEffect(() => {
     const syncRoute = () => {
+      const nextShowcase = parseShowcaseMode(window.location.search);
+      if (nextShowcase) {
+        applyShowcaseSnapshot(nextShowcase);
+        return;
+      }
+      if (showcaseMode) {
+        setShowcaseMode(null);
+        setSession(null);
+      }
       const r = parsePortalRoute(organizations);
       setIsRootPortal(r.isRootPortal);
       setUnknownSchoolSlug(r.unknownSchoolSlug);
@@ -504,10 +629,11 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
     window.addEventListener('popstate', syncRoute);
     return () => window.removeEventListener('popstate', syncRoute);
-  }, [organizations]);
+  }, [organizations, showcaseMode, applyShowcaseSnapshot]);
 
   // Restore persistent auto-login session from localStorage across refreshes & app restarts
   useEffect(() => {
+    if (showcaseMode) return;
     const restoreSavedSession = (): PortalSession | null => {
       try {
         const raw = localStorage.getItem(PORTAL_SESSION_KEY);
@@ -585,10 +711,11 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSession(restoreSavedSession());
       setAuthLoading(false);
     }
-  }, [activeOrgSlug, isRootPortal]);
+  }, [activeOrgSlug, isRootPortal, showcaseMode]);
 
   // Auto-logout if school is suspended or driver account is deactivated (password changes revoke Firebase tokens server-side)
   useEffect(() => {
+    if (showcaseMode) return;
     if (!session || session.role === 'super_admin') return;
     if (isRootPortal) return;
 
@@ -607,11 +734,11 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSession(null);
       }
     }
-  }, [session, isRootPortal, activeOrg.status, drivers]);
+  }, [session, isRootPortal, activeOrg.status, drivers, showcaseMode]);
 
   // FUN-04: Auto-close stale running trips older than 4 hours & raise an Admin alert
   useEffect(() => {
-    if (session?.role !== 'admin') return;
+    if (showcaseMode || session?.role !== 'admin') return;
     const checkStaleTrips = () => {
       const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
       const nowMs = Date.now();
@@ -674,10 +801,11 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     checkStaleTrips();
     const timer = window.setInterval(checkStaleTrips, 60_000);
     return () => window.clearInterval(timer);
-  }, [session?.role, trips, buses, activeOrgSlug]);
+  }, [session?.role, trips, buses, activeOrgSlug, showcaseMode]);
 
 
   useEffect(() => {
+    if (showcaseMode) return;
     localStorage.setItem(ACTIVE_ORG_KEY, activeOrgSlug);
     if (isFirebaseConfigured && db) {
       // SEC-02: Never subscribe to any tenant data when unauthenticated or logged in as Super Admin
@@ -1076,6 +1204,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     session?.driverId,
     session?.studentId,
     session?.studentIds?.join(','),
+    showcaseMode,
   ]);
 
   const currentLocalPayload = useCallback(
@@ -1097,6 +1226,22 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const switchOrganization = (slug: string) => {
     const clean = sanitizeSlug(slug);
+    if (showcaseMode) {
+      if (!clean || clean === 'superadmin') {
+        enterShowcaseMode('super_admin');
+        return;
+      }
+      if (!organizations.some((o) => o.slug === clean)) {
+        setIsRootPortal(false);
+        setUnknownSchoolSlug(clean);
+        setSession(null);
+        return;
+      }
+      setIsRootPortal(false);
+      setUnknownSchoolSlug(null);
+      setActiveOrgSlug(clean);
+      return;
+    }
     localStorage.removeItem(PORTAL_SESSION_KEY);
     setSession(null);
     if (!clean || clean === 'superadmin') {
@@ -1126,6 +1271,21 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       throw new Error(`School "${slug}" is already registered.`);
     }
     const cleanEmail = input.adminEmail.trim().toLowerCase();
+
+    if (showcaseMode) {
+      const newOrg: Organization = {
+        id: `org-${Date.now()}`,
+        slug,
+        name: input.orgName.trim(),
+        address: input.address.trim(),
+        adminName: input.adminName.trim() || `${input.orgName.trim()} Admin`,
+        adminEmail: cleanEmail,
+        status: 'active',
+        createdAt: Date.now(),
+      };
+      setOrganizations((prev) => [...prev, newOrg]);
+      return;
+    }
 
     if (isFirebaseConfigured) {
       if (!auth?.currentUser) {
@@ -1172,6 +1332,14 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const deleteOrganization = async (slug: string) => {
     const clean = sanitizeSlug(slug);
+    if (showcaseMode) {
+      const nextOrgs = organizations.filter((o) => o.slug !== clean);
+      setOrganizations(nextOrgs);
+      if (activeOrgSlug === clean && nextOrgs[0]) {
+        setActiveOrgSlug(nextOrgs[0].slug);
+      }
+      return;
+    }
     if (isFirebaseConfigured) {
       if (!auth?.currentUser) throw new Error('Super Admin authentication required.');
       await callAdminApi('manageSchoolStatus', { slug: clean, subAction: 'delete' });
@@ -1196,6 +1364,13 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!current) throw new Error(`School "/${clean}" not found.`);
     const nextStatus: 'active' | 'suspended' =
       current.status === 'suspended' ? 'active' : 'suspended';
+
+    if (showcaseMode) {
+      setOrganizations((prev) =>
+        prev.map((o) => (o.slug === clean ? { ...o, status: nextStatus } : o))
+      );
+      return;
+    }
 
     if (isFirebaseConfigured) {
       if (!auth?.currentUser) throw new Error('Super Admin authentication required.');
@@ -1227,6 +1402,9 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const resetSchoolAdminPassword = async (slug: string, newPassword: string) => {
     const clean = sanitizeSlug(slug);
+    if (showcaseMode) {
+      throw new Error('Password resets are disabled in Showcase Preview mode.');
+    }
     if (isFirebaseConfigured) {
       if (!auth?.currentUser) throw new Error('Super Admin authentication required.');
       await callAdminApi('resetSchoolAdminPassword', { slug: clean, newPassword });
@@ -1237,6 +1415,12 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const loginPortal = async (loginId: string, password: string): Promise<PortalSession> => {
     const cleanId = loginId.trim().toLowerCase();
+
+    if (showcaseMode) {
+      throw new Error(
+        'Authentication is simulated in Showcase Preview mode. Exit Showcase to sign in with real credentials.'
+      );
+    }
 
     if (unknownSchoolSlug) {
       throw new Error(`School "/${unknownSchoolSlug}" is not registered.`);
@@ -1331,6 +1515,9 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const requestPasswordReset = async (email: string) => {
+    if (showcaseMode) {
+      throw new Error('Password resets are disabled in Showcase Preview mode.');
+    }
     const clean = email.trim().toLowerCase();
     if (!clean || !clean.includes('@')) {
       throw new Error('Please enter a valid registered email address.');
@@ -1342,6 +1529,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const logoutPortal = async () => {
+    if (showcaseMode) {
+      exitShowcaseMode();
+      return;
+    }
     if (isFirebaseConfigured && auth) {
       await signOut(auth).catch(() => {});
     }
@@ -1366,7 +1557,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // SEC-10: Auto-signout after 12 hours of inactivity on shared/lost phones
   useEffect(() => {
-    if (!session) return;
+    if (showcaseMode || !session) return;
     const IDLE_TIMEOUT_MS = 12 * 60 * 60 * 1000;
     let lastActivityAt = Date.now();
     const touch = () => {
@@ -1385,7 +1576,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       events.forEach((ev) => window.removeEventListener(ev, touch));
       document.removeEventListener('visibilitychange', touch);
     };
-  }, [session]);
+  }, [session, showcaseMode]);
 
   const logoutAdmin = logoutPortal;
 
@@ -1393,7 +1584,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const tenantDoc = (sub: string, id: string) => doc(db!, 'tenants', activeOrgSlug, sub, id);
 
   const updateSchool = async (nextSchool: SchoolConfig) => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await setDoc(tenantDoc('school', 'config'), nextSchool);
       return;
     }
@@ -1407,7 +1598,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const saveLevel = async (level: TransportLevel) => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await setDoc(tenantDoc('transportLevels', level.id), level);
       return;
     }
@@ -1417,7 +1608,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const deleteLevel = async (id: string) => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await deleteDoc(tenantDoc('transportLevels', id));
       return;
     }
@@ -1430,7 +1621,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     driver: Driver,
     portalPassword?: string
   ): Promise<{ ok: boolean; error?: string }> => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       const licenseExpiryTs = driver.licenseExpiry
         ? Timestamp.fromDate(new Date(`${driver.licenseExpiry}T23:59:59`))
         : null;
@@ -1480,7 +1671,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const target = drivers.find((x) => x.id === id);
     const nextDrivers = drivers.filter((x) => x.id !== id);
     const nextBuses = buses.map((b) => (b.driverId === id ? { ...b, driverId: undefined } : b));
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await deleteDoc(tenantDoc('drivers', id));
       await deleteDoc(tenantDoc('driverPublic', id)).catch(() => {});
       await Promise.all(nextBuses.map((b) => setDoc(tenantDoc('buses', b.id), b)));
@@ -1532,7 +1723,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return d;
     });
 
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await Promise.all([
         ...nextBuses.map((b) => setDoc(tenantDoc('buses', b.id), b)),
         ...nextDrivers.map((d) => setDoc(tenantDoc('drivers', d.id), d, { merge: true })),
@@ -1583,7 +1774,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const nextDrivers = drivers.map((d) =>
       d.assignedBusId === id ? { ...d, assignedBusId: undefined } : d
     );
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await deleteDoc(tenantDoc('buses', id));
       await Promise.all([
         ...nextStudents.map((s) => setDoc(tenantDoc('students', s.id), s)),
@@ -1601,7 +1792,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const saveRoute = async (route: Route) => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await setDoc(tenantDoc('routes', route.id), route);
       return;
     }
@@ -1624,7 +1815,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const nextStudents = students.map((s) =>
       s.routeId === id ? { ...s, routeId: undefined, pickupStopId: undefined } : s
     );
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await deleteDoc(tenantDoc('routes', id));
       await Promise.all([
         ...nextBuses.map((b) => setDoc(tenantDoc('buses', b.id), b)),
@@ -1672,7 +1863,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             t.attendance[student.id]?.status === 'waiting'))
     );
 
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await setDoc(tenantDoc('students', student.id), student);
       if (affectedRunningTrips.length > 0) {
         await Promise.all(
@@ -1715,7 +1906,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const bulkImportStudents = async (items: Student[]) => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await Promise.all(items.map((st) => setDoc(tenantDoc('students', st.id), st)));
       return { imported: items.length };
     }
@@ -1734,7 +1925,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const target = students.find((x) => x.id === id);
     const studentReqs = pickupRequests.filter((r) => r.studentId === id);
     const affectedTrips = trips.filter((t) => Boolean(t.attendance[id]));
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await deleteDoc(tenantDoc('students', id));
       await Promise.all([
         ...studentReqs.map((r) => deleteDoc(tenantDoc('pickupRequests', r.id)).catch(() => {})),
@@ -1779,7 +1970,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const recordParentalConsent = async (studentId: string, consent: ParentalConsentRecord) => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await updateDoc(tenantDoc('students', studentId), { parentalConsent: consent });
       if (auth?.currentUser) {
         callAdminApi('logAuditEvent', {
@@ -1800,6 +1991,12 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const recordDriverTrackingConsent = async (driverId: string) => {
     const now = Date.now();
+    if (showcaseMode) {
+      setDrivers((prev) =>
+        prev.map((d) => (d.id === driverId ? { ...d, trackingConsentAt: now } : d))
+      );
+      return;
+    }
     if (isFirebaseConfigured && db && auth?.currentUser) {
       callAdminApi('logAuditEvent', {
         orgSlug: activeOrgSlug,
@@ -1818,7 +2015,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       status: 'pending',
       createdAt: Date.now(),
     };
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await setDoc(tenantDoc('pickupRequests', item.id), item);
       return;
     }
@@ -1852,7 +2049,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           pickupLat: req.newLat !== undefined ? req.newLat : st.pickupLat,
           pickupLng: req.newLng !== undefined ? req.newLng : st.pickupLng,
         };
-        if (isFirebaseConfigured && db) {
+        if (!showcaseMode && isFirebaseConfigured && db) {
           await setDoc(tenantDoc('students', updatedStudent.id), updatedStudent);
         } else {
           nextStudents = upsertLocal(students, updatedStudent);
@@ -1861,7 +2058,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
 
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await setDoc(tenantDoc('pickupRequests', id), updatedReq);
       return;
     }
@@ -1919,7 +2116,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       liveLocation: { lat: startLat, lng: startLng, updatedAt: Date.now(), speedKmh: 24, gpsActive: false },
     };
 
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       // FUN-06 + TC-03: Stamp serverTimestamp() and update ONLY status/liveLocation on bus doc
       await setDoc(tenantDoc('trips', newTrip.id), {
         ...newTrip,
@@ -1994,7 +2191,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       attendance: { ...trip.attendance, [studentId]: updatedAtt },
     };
 
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       const attDoc: TripAttendanceRecord = {
         ...updatedAtt,
         id: `${tripId}_${studentId}`,
@@ -2049,7 +2246,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       : null;
 
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       // LEG-03 + FUN-06 + TC-05: Stamp 30-day TTL, serverTimestamp(), and update ONLY status/liveLocation
       const ttlExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
       await setDoc(tenantDoc('trips', tripId), {
@@ -2118,7 +2315,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       t.routeId === routeId && t.status === 'running' ? { ...t, busId: newBusId } : t
     );
 
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await Promise.all([
         ...nextBuses.map((b) => setDoc(tenantDoc('buses', b.id), b)),
         ...nextStudents.map((s) => setDoc(tenantDoc('students', s.id), s)),
@@ -2158,63 +2355,85 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     driverName: string,
     type: 'sos' | 'breakdown' | 'delay',
     note: string,
-    lat: number,
-    lng: number
-  ) => {
+    location?: { lat: number; lng: number }
+  ): Promise<IncidentReceipt> => {
     const bus = buses.find((b) => b.id === busId);
-    const prefix =
-      type === 'sos'
-        ? 'SOS EMERGENCY'
-        : type === 'breakdown'
-        ? 'BUS BREAKDOWN'
-        : 'TRAFFIC DELAY';
+    const prefix = type === 'sos' ? 'SOS EMERGENCY' : type === 'breakdown' ? 'BUS BREAKDOWN' : 'TRAFFIC DELAY';
+    const locationText = location
+      ? ` at ${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}`
+      : ' · live location unavailable';
     const alert: AlertItem = {
-      id: `alt-${type}-${Date.now()}`,
+      id: `alt-${type}-${globalThis.crypto.randomUUID()}`,
       busId,
       type,
-      message: `${prefix} from ${bus?.busNumber || 'Bus'} (${driverName})${
-        note ? `: ${note}` : ''
-      } at ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+      message: `${prefix} from ${(bus?.busNumber || 'Bus').slice(0, 40)} (${driverName.slice(0, 80)})${note ? `: ${note.slice(0, 300)}` : ''}${locationText}`,
       createdAt: Date.now(),
       resolved: false,
     };
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       const ttlExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-      await setDoc(tenantDoc('alerts', alert.id), { ...alert, ttlExpiresAt });
-      // SAF-01: Trigger out-of-app server-side SOS escalation (audit log + webhook/SMS/call)
+      const recorded = await withinIncidentDeadline(
+        setDoc(tenantDoc('alerts', alert.id), { ...alert, ttlExpiresAt }),
+        4000
+      );
+      if (!recorded.completed) return { id: alert.id, delivery: 'unconfirmed' };
       if (type === 'sos' && auth?.currentUser) {
-        callAdminApi('notifySos', {
-          orgSlug: activeOrgSlug,
-          busId,
-          busNumber: bus?.busNumber || 'Bus',
-          driverName,
-          message: alert.message,
-          lat,
-          lng,
-        }).catch(() => {});
+        const escalation = await withinIncidentDeadline(
+          callAdminApi<{ ok: boolean; webhookSent: boolean }>('notifySos', {
+            orgSlug: activeOrgSlug,
+            busId,
+            busNumber: bus?.busNumber || 'Bus',
+            driverName,
+            message: alert.message,
+            ...(location ?? {}),
+          }).catch(() => null),
+          6500
+        );
+        if (escalation.completed && escalation.value?.webhookSent) {
+          return { id: alert.id, delivery: 'webhook-accepted' };
+        }
       }
-      return;
+      return { id: alert.id, delivery: 'recorded' };
     }
     const next = [alert, ...alerts];
     setAlerts(next);
     persistLocal(currentLocalPayload({ alerts: next }));
+    return { id: alert.id, delivery: 'preview' };
   };
 
-  const triggerDriverSos = async (
-    busId: string,
-    driverName: string,
-    lat: number,
-    lng: number
-  ) => {
-    await reportDriverIncident(busId, driverName, 'sos', '', lat, lng);
+  const watchIncidentAcknowledgement = useCallback((id: string, onAcknowledged: () => void) => {
+    if (showcaseMode || !isFirebaseConfigured || !db) return () => {};
+    return onSnapshot(
+      doc(db, 'tenants', activeOrgSlug, 'alerts', id),
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites && snap.data()?.acknowledgedAt) {
+          onAcknowledged();
+        }
+      },
+      () => { /* Never infer acknowledgement if the observation fails. */ }
+    );
+  }, [activeOrgSlug, showcaseMode]);
+
+  const acknowledgeSos = async (id: string) => {
+    const target = alerts.find((a) => a.id === id);
+    if (!target || target.type !== 'sos' || target.resolved || target.acknowledgedAt) return;
+    const acknowledgedAt = Date.now();
+    if (!showcaseMode && isFirebaseConfigured && db) {
+      await updateDoc(tenantDoc('alerts', id), { acknowledgedAt });
+      return;
+    }
+    const next = upsertLocal(alerts, { ...target, acknowledgedAt });
+    setAlerts(next);
+    persistLocal(currentLocalPayload({ alerts: next }));
   };
 
   const resolveAlert = async (id: string) => {
     const target = alerts.find((a) => a.id === id);
-    if (!target) return;
+    if (!target || (target.type === 'sos' && !target.acknowledgedAt)) return;
     const updated = { ...target, resolved: true };
-    if (isFirebaseConfigured && db) {
-      await setDoc(tenantDoc('alerts', id), updated);
+    if (!showcaseMode && isFirebaseConfigured && db) {
+      await updateDoc(tenantDoc('alerts', id), { resolved: true });
       return;
     }
     const next = upsertLocal(alerts, updated);
@@ -2234,7 +2453,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createdAt: Date.now(),
       createdBy: session?.name || 'Admin',
     };
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await setDoc(tenantDoc('announcements', ann.id), ann);
       return;
     }
@@ -2244,7 +2463,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const deleteAnnouncement = async (id: string) => {
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await deleteDoc(tenantDoc('announcements', id));
       return;
     }
@@ -2303,11 +2522,13 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             createdAt: nowMs,
             resolved: false,
           };
-          if (isFirebaseConfigured && db) {
+          if (!showcaseMode && isFirebaseConfigured && db) {
             setDoc(tenantDoc('alerts', speedAlert.id), {
               ...speedAlert,
               ttlExpiresAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000),
             }).catch(() => {});
+          } else if (showcaseMode) {
+            setAlerts((prev) => [speedAlert, ...prev]);
           }
         }
       } else {
@@ -2337,11 +2558,13 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               createdAt: nowMs,
               resolved: false,
             };
-            if (isFirebaseConfigured && db) {
+            if (!showcaseMode && isFirebaseConfigured && db) {
               setDoc(tenantDoc('alerts', offAlert.id), {
                 ...offAlert,
                 ttlExpiresAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000),
               }).catch(() => {});
+            } else if (showcaseMode) {
+              setAlerts((prev) => [offAlert, ...prev]);
             }
           }
         } else {
@@ -2366,11 +2589,13 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             createdAt: nowMs,
             resolved: false,
           };
-          if (isFirebaseConfigured && db) {
+          if (!showcaseMode && isFirebaseConfigured && db) {
             setDoc(tenantDoc('alerts', stopAlert.id), {
               ...stopAlert,
               ttlExpiresAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000),
             }).catch(() => {});
+          } else if (showcaseMode) {
+            setAlerts((prev) => [stopAlert, ...prev]);
           }
         }
       }
@@ -2380,7 +2605,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       stopAnchorRef.current.delete(busId);
     }
     // OPS-01 + TC-03: Single-document updateDoc (1 write/ping, complies with driver Firestore Rules)
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await updateDoc(tenantDoc('buses', busId), {
         status: nextStatus,
         liveLocation: nextLiveLocation,
@@ -2409,7 +2634,7 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           gpsActive,
         };
     // OPS-01 + TC-03: Single-document updateDoc (complies with driver Firestore Rules)
-    if (isFirebaseConfigured && db) {
+    if (!showcaseMode && isFirebaseConfigured && db) {
       await updateDoc(tenantDoc('buses', busId), {
         liveLocation: nextLiveLocation,
       }).catch(() => {});
@@ -2426,7 +2651,10 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   return (
     <TransportContext.Provider
       value={{
-        isCloudSync: isFirebaseConfigured,
+        isCloudSync: showcaseMode ? false : isFirebaseConfigured,
+        showcaseMode,
+        enterShowcaseMode,
+        exitShowcaseMode,
         authLoading,
         isRootPortal,
         unknownSchoolSlug,
@@ -2474,8 +2702,9 @@ export const TransportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         markStudentAttendance,
         endTripWithSafety,
         reassignRouteToBackupBus,
-        triggerDriverSos,
         reportDriverIncident,
+        watchIncidentAcknowledgement,
+        acknowledgeSos,
         resolveAlert,
         publishAnnouncement,
         deleteAnnouncement,

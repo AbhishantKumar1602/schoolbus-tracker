@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, FileText, ShieldCheck, UserCheck } from 'lucide-react';
+import ClickSpark from './reactbits/ClickSpark';
+import SpotlightCard from './reactbits/SpotlightCard';
 import type { ParentalConsentRecord, SchoolConfig, Student } from '../types/models';
 import { usePortalLang } from '../utils/i18n';
 
@@ -62,7 +64,13 @@ export const ParentalConsentGate: React.FC<ParentalConsentGateProps> = ({
 
   return (
     <div className="min-h-[80dvh] flex flex-col justify-center max-w-lg mx-auto py-4">
-      <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-sm space-y-5">
+      <SpotlightCard
+        theme="light"
+        spotlightColor="rgba(79, 70, 229, 0.12)"
+        borderGlow={0.35}
+        className="!rounded-3xl !p-5 sm:!p-6 border border-slate-200"
+      >
+        <div className="space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="h-11 w-11 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
@@ -187,27 +195,30 @@ export const ParentalConsentGate: React.FC<ParentalConsentGateProps> = ({
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={saving || !isAdultConfirmed || !isPurposeConfirmed}
-            className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
-          >
-            {saving ? (
-              'Recording Consent...'
-            ) : (
-              <>
-                <UserCheck className="h-4 w-4" />
-                Confirm Guardian Identity &amp; Continue
-              </>
-            )}
-          </button>
+          <ClickSpark sparkColor="#4f46e5" sparkRadius={18} className="w-full">
+            <button
+              type="submit"
+              disabled={saving || !isAdultConfirmed || !isPurposeConfirmed}
+              className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+            >
+              {saving ? (
+                'Recording Consent...'
+              ) : (
+                <>
+                  <UserCheck className="h-4 w-4" />
+                  Confirm Guardian Identity &amp; Continue
+                </>
+              )}
+            </button>
+          </ClickSpark>
 
           <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
             Timestamped consent record stored for DPDP compliance
           </div>
         </form>
-      </div>
+        </div>
+      </SpotlightCard>
     </div>
   );
 };

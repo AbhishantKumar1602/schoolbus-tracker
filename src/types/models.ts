@@ -211,6 +211,7 @@ export interface AlertItem {
   message: string;
   createdAt: number;
   resolved: boolean;
+  acknowledgedAt?: number;
 }
 
 export interface Announcement {

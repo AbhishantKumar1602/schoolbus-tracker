@@ -1,9 +1,8 @@
 /**
- * Firestore Security Rules Emulator Test Suite (12 Attack Scenarios)
+ * Firestore Security Rules Emulator Release Test Suite
  *
  * Run locally with Firebase Emulator:
- *   npm i -D @firebase/rules-unit-testing
- *   firebase emulators:exec --only firestore "npx vitest run tests/rules.test.ts"
+ *   npx --yes firebase-tools@15.37.0 emulators:exec --project demo-schoolbus-rules --only firestore "npm run test:rules"
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -25,7 +24,7 @@ describe.skipIf(!RUN_EMULATOR)('Firestore Security Rules — Pre-Launch Attack S
     assertFails = rut.assertFails;
     assertSucceeds = rut.assertSucceeds;
     testEnv = await rut.initializeTestEnvironment({
-      projectId: 'schoolbus-rules-test',
+      projectId: 'demo-schoolbus-rules',
       firestore: {
         rules: readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8'),
       },
@@ -286,5 +285,33 @@ describe.skipIf(!RUN_EMULATOR)('Firestore Security Rules — Pre-Launch Attack S
       .firestore();
     await assertFails(setDoc(doc(db, 'organizations', 'school-a'), { status: 'active' }));
     await assertFails(setDoc(doc(db, 'tenants/school-a/auditLogs', 'log-1'), { action: 'fake' }));
+  });
+
+  it('requires an active school administrator to acknowledge a recorded SOS', async () => {
+    const driver = testEnv.authenticatedContext('drv1', {
+      role: 'driver', orgSlug: 'school-a', driverId: 'drv-valid', busId: 'bus-1',
+    }).firestore();
+    const admin = testEnv.authenticatedContext('admin-a', { role: 'admin', orgSlug: 'school-a' }).firestore();
+    const otherAdmin = testEnv.authenticatedContext('admin-b', { role: 'admin', orgSlug: 'school-b' }).firestore();
+    const path = 'tenants/school-a/alerts';
+    const createdAt = Date.now();
+    await assertSucceeds(setDoc(doc(driver, path, 'sos-1'), {
+      id: 'sos-1', busId: 'bus-1', type: 'sos', message: 'Staging drill', createdAt, resolved: false,
+    }));
+    await assertFails(updateDoc(doc(driver, path, 'sos-1'), { acknowledgedAt: createdAt }));
+    await assertFails(updateDoc(doc(otherAdmin, path, 'sos-1'), { acknowledgedAt: createdAt }));
+    await assertSucceeds(updateDoc(doc(admin, path, 'sos-1'), { acknowledgedAt: createdAt }));
+    await assertSucceeds(getDoc(doc(driver, path, 'sos-1')));
+  });
+
+  it('does not accept a driver-created SOS as already acknowledged', async () => {
+    const driver = testEnv.authenticatedContext('drv1', {
+      role: 'driver', orgSlug: 'school-a', driverId: 'drv-valid', busId: 'bus-1',
+    }).firestore();
+    const createdAt = Date.now();
+    await assertFails(setDoc(doc(driver, 'tenants/school-a/alerts', 'sos-2'), {
+      id: 'sos-2', busId: 'bus-1', type: 'sos', message: 'Staging drill',
+      createdAt, resolved: false, acknowledgedAt: createdAt,
+    }));
   });
 });

@@ -1,9 +1,20 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Bus, Lock, Mail, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Bus, Lock, Mail, ShieldCheck } from 'lucide-react';
+import BlurText from './reactbits/BlurText';
+import ClickSpark from './reactbits/ClickSpark';
+import Magnet from './reactbits/Magnet';
+import ShinyText from './reactbits/ShinyText';
+import SpotlightCard from './reactbits/SpotlightCard';
+import StarBorder from './reactbits/StarBorder';
+import StatusMark from './reactbits/StatusMark';
 import { LegalFooterLinks } from './LegalModal';
 import { useTransport } from '../services/realtimeStore';
 
-export const AuthScreen: React.FC = () => {
+interface AuthScreenProps {
+  onBackToLanding?: () => void;
+}
+
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onBackToLanding }) => {
   const { isRootPortal, unknownSchoolSlug, activeOrg, loginPortal, requestPasswordReset } =
     useTransport();
 
@@ -77,18 +88,47 @@ export const AuthScreen: React.FC = () => {
   const isSchoolPortal = !isRootPortal;
 
   return (
-    <div className="min-h-dvh flex flex-col justify-center bg-slate-50 text-slate-900 px-4 py-8">
+    <div className="min-h-dvh flex flex-col justify-center bg-[#FAF8F3]/75 text-[#141820] px-4 py-8">
       <div className="w-full max-w-md mx-auto">
-        <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-7 shadow-sm space-y-6">
+        <SpotlightCard
+          theme="light"
+          spotlightColor="rgba(217, 119, 6, 0.14)"
+          borderGlow={0.5}
+          intensity={0.2}
+          className="!rounded-3xl !p-6 sm:!p-7 !bg-[#FFFFFF]/95 backdrop-blur-md border border-[#E6E1D6] shadow-[0_18px_48px_-16px_rgba(20,24,32,0.14)]"
+        >
+          <div className="space-y-6">
+          <div className="flex items-center justify-between gap-2">
+            {onBackToLanding ? (
+              <button
+                type="button"
+                onClick={onBackToLanding}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#475569] hover:text-[#141820] transition cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to Overview
+              </button>
+            ) : (
+              <span />
+            )}
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F2EDE2] border border-[#E6E1D6] text-[10px] font-bold uppercase tracking-wider text-[#141820]">
+              <StatusMark status="running" color="#047857" size={12} />
+              <ShinyText text="TLS Encrypted" speed={3} className="text-[10px] font-bold text-[#141820]" />
+            </span>
+          </div>
           <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-2xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-[#D97706] to-[#B45309] text-white flex items-center justify-center shrink-0 shadow-sm">
               <Bus className="h-6 w-6" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-lg font-extrabold text-slate-900 truncate">
-                {isSchoolPortal ? activeOrg.name : 'Transport Control Portal'}
-              </h1>
-              <p className="text-xs text-slate-500">
+              <BlurText
+                text={isSchoolPortal ? activeOrg.name : 'Transport Control Portal'}
+                animateBy="words"
+                delay={45}
+                trigger="load"
+                className="text-lg font-extrabold text-[#141820]"
+              />
+              <p className="text-xs text-[#475569]">
                 {isSchoolPortal ? 'School Portal Sign In' : 'Platform Admin Sign In'}
               </p>
             </div>
@@ -151,14 +191,24 @@ export const AuthScreen: React.FC = () => {
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full min-h-[44px] bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold py-3.5 rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              {loading ? 'Signing in...' : 'Sign In'}
-            </button>
+            <Magnet padding={24} magnetStrength={4} className="w-full">
+              <StarBorder
+                as="div"
+                color="#D97706"
+                className="w-full rounded-xl"
+              >
+                <ClickSpark sparkColor="#F59E0B" sparkRadius={18} className="w-full">
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full min-h-[44px] bg-[#141820] hover:bg-[#1E293B] active:scale-[0.99] text-[#FAF8F3] font-bold py-3.5 rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 cursor-pointer"
+                  >
+                    <ShieldCheck className="h-4 w-4 text-[#F59E0B]" />
+                    {loading ? 'Signing in...' : 'Sign In'}
+                  </button>
+                </ClickSpark>
+              </StarBorder>
+            </Magnet>
           </form>
 
           {isSchoolPortal && (
@@ -172,7 +222,8 @@ export const AuthScreen: React.FC = () => {
             schoolAdminEmail={isSchoolPortal ? activeOrg.adminEmail : undefined}
             className="pt-3 border-t border-slate-100"
           />
-        </div>
+          </div>
+        </SpotlightCard>
       </div>
     </div>
   );

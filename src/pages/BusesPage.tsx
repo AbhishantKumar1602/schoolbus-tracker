@@ -1,5 +1,11 @@
 import React, { useState } from 'react';
 import { Bus as BusIcon, Plus, Trash2, Edit2 } from 'lucide-react';
+import BlurText from '../components/reactbits/BlurText';
+import ClickSpark from '../components/reactbits/ClickSpark';
+import CountUp from '../components/reactbits/CountUp';
+import Magnet from '../components/reactbits/Magnet';
+import SpotlightCard from '../components/reactbits/SpotlightCard';
+import StatusMark from '../components/reactbits/StatusMark';
 import { useTransport } from '../services/realtimeStore';
 import type { Bus } from '../types/models';
 import { useEscapeKey } from '../utils/useEscapeKey';
@@ -85,16 +91,20 @@ export const BusesPage: React.FC = () => {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Buses</h2>
+          <BlurText as="h2" text="Buses" animateBy="words" delay={40} trigger="load" className="text-lg font-extrabold text-[#141820]" />
           <p className="text-xs text-slate-500">Manage fleet capacity, driver & route assignments</p>
         </div>
-        <button
-          onClick={openNewBus}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm"
-        >
-          <Plus className="h-4 w-4" />
-          Add Bus
-        </button>
+        <Magnet padding={14} magnetStrength={4}>
+          <ClickSpark sparkColor="#F59E0B" sparkCount={8} sparkRadius={16}>
+            <button
+              onClick={openNewBus}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#141820] hover:bg-[#1E293B] text-[#FAF8F3] text-xs font-semibold shadow-sm transition cursor-pointer"
+            >
+              <Plus className="h-4 w-4 text-[#F59E0B]" />
+              Add Bus
+            </button>
+          </ClickSpark>
+        </Magnet>
       </div>
 
       {busError && !editingBus && (
@@ -102,6 +112,22 @@ export const BusesPage: React.FC = () => {
           {busError}
         </div>
       )}
+
+      {/* Animated Fleet KPI Strip */}
+      <div className="grid grid-cols-3 gap-2.5">
+        <SpotlightCard theme="light" spotlightColor="rgba(217, 119, 6, 0.14)" borderGlow={0.3} className="!rounded-2xl !p-3 border border-[#E6E1D6]">
+          <div className="text-[11px] font-bold uppercase text-slate-500">Total Buses</div>
+          <div className="text-xl font-black text-[#141820] mt-0.5"><CountUp to={buses.length} duration={0.8} trigger="load" /></div>
+        </SpotlightCard>
+        <SpotlightCard theme="light" spotlightColor="rgba(4, 120, 87, 0.14)" borderGlow={0.3} className="!rounded-2xl !p-3 border border-[#E6E1D6]">
+          <div className="text-[11px] font-bold uppercase text-emerald-700">On Duty</div>
+          <div className="text-xl font-black text-[#047857] mt-0.5"><CountUp to={buses.filter((b) => b.status === 'running').length} duration={0.8} trigger="load" /></div>
+        </SpotlightCard>
+        <SpotlightCard theme="light" spotlightColor="rgba(29, 78, 216, 0.12)" borderGlow={0.3} className="!rounded-2xl !p-3 border border-[#E6E1D6]">
+          <div className="text-[11px] font-bold uppercase text-blue-700">Fleet Capacity</div>
+          <div className="text-xl font-black text-[#1D4ED8] mt-0.5"><CountUp to={buses.reduce((sum, b) => sum + b.capacity, 0)} duration={0.8} trigger="load" /></div>
+        </SpotlightCard>
+      </div>
 
       {/* Bus List */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -112,10 +138,14 @@ export const BusesPage: React.FC = () => {
           const isFull = seatCount >= bus.capacity;
 
           return (
-            <div
+            <SpotlightCard
               key={bus.id}
-              className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col justify-between gap-3"
+              theme="light"
+              spotlightColor={bus.status === 'running' ? 'rgba(4, 120, 87, 0.13)' : 'rgba(217, 119, 6, 0.12)'}
+              borderGlow={0.32}
+              className="!rounded-2xl !p-4 border border-[#E6E1D6] shadow-sm"
             >
+            <div className="flex flex-col justify-between gap-3 h-full">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-3">
                   <div className="h-10 w-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
@@ -231,11 +261,13 @@ export const BusesPage: React.FC = () => {
                 >
                   Seats: {seatCount} / {bus.capacity}
                 </span>
-                <span className="text-[11px] capitalize text-slate-500">
+                <span className="inline-flex items-center gap-1.5 text-[11px] capitalize text-slate-600 font-semibold">
+                  <StatusMark decorative status={bus.status === 'running' ? 'running' : 'pending'} progress={1} color={bus.status === 'running' ? '#047857' : '#D97706'} size={12} />
                   Trip: {bus.status.replace('_', ' ')}
                 </span>
               </div>
             </div>
+            </SpotlightCard>
           );
         })}
       </div>

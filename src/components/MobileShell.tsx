@@ -11,6 +11,9 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { LegalFooterLinks } from './LegalModal';
+import ShinyText from './reactbits/ShinyText';
+import StatusMark from './reactbits/StatusMark';
+import { ShowcaseBottomNav } from './showcase/ShowcaseBottomNav';
 import { useTransport } from '../services/realtimeStore';
 
 export type AdminTab = 'monitor' | 'buses' | 'drivers' | 'routes' | 'students';
@@ -40,16 +43,16 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const pendingPickupsCount = pickupRequests.filter((r) => r.status === 'pending').length;
 
   return (
-    <div className="min-h-dvh flex flex-col md:flex-row bg-slate-50 text-slate-900">
-      {/* Light Desktop Side Rail */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-slate-200 p-4">
-        <div className="flex items-center gap-3 px-2 py-3 mb-4 border-b border-slate-100">
-          <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+    <div className="min-h-dvh flex flex-col md:flex-row bg-[#FAF8F3]/75 text-[#141820]">
+      {/* Daylight Editorial Desktop Side Rail */}
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-[#FAF8F3]/95 backdrop-blur-md border-r border-[#E6E1D6] p-4">
+        <div className="flex items-center gap-3 px-2 py-3 mb-4 border-b border-[#E6E1D6]">
+          <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#D97706] to-[#B45309] text-white flex items-center justify-center shrink-0 shadow-sm">
             <Bus className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="font-extrabold text-sm text-slate-900 truncate">{school.name}</div>
-            <div className="flex items-center gap-1 text-xs font-mono text-blue-600 truncate">
+            <div className="font-extrabold text-sm text-[#141820] truncate">{school.name}</div>
+            <div className="flex items-center gap-1 text-xs font-mono text-[#1D4ED8] truncate">
               <Globe className="h-3 w-3 shrink-0" />
               <span>/{activeOrg.slug}</span>
             </div>
@@ -70,10 +73,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               <button
                 key={item.id}
                 onClick={() => onTabChange(item.id)}
-                className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
+                className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
                   active
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'bg-[#141820] text-[#FAF8F3] shadow-sm'
+                    : 'text-[#475569] hover:bg-[#F2EDE2] hover:text-[#141820]'
                 }`}
               >
                 <span className="flex items-center gap-3">
@@ -121,14 +124,18 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               <Bus className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm font-extrabold text-slate-900 truncate">{school.name}</h1>
+              <h1 className="text-sm font-extrabold text-[#141820] truncate">
+                <ShinyText text={school.name} color="#141820" shineColor="#D97706" speed={4} className="text-sm font-extrabold" />
+              </h1>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                 {isCloudSync ? (
-                  <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">
-                    <Wifi className="h-3 w-3" /> Cloud Sync
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                    <StatusMark decorative status="running" progress={1} color="#047857" size={10} />
+                    <Wifi className="h-3 w-3" /> Cloud Workspace
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-amber-600 font-medium">
+                  <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                    <StatusMark decorative status="pending" color="#D97706" size={10} />
                     <WifiOff className="h-3 w-3" /> Local Real-Time
                   </span>
                 )}
@@ -160,32 +167,30 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       </div>
 
       {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 safe-bottom shadow-[0_-4px_20px_rgba(15,23,42,0.06)]">
-        <div className="grid grid-cols-5">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => onTabChange(item.id)}
-                className={`relative min-h-[44px] flex flex-col items-center justify-center py-2 text-xs font-medium transition ${
-                  active ? 'text-blue-600' : 'text-slate-500'
-                }`}
-              >
-                <Icon className={`h-5 w-5 mb-0.5 ${active ? 'stroke-[2.4]' : ''}`} />
-                <span>{item.label}</span>
-                {item.id === 'monitor' && openAlertsCount > 0 && (
-                  <span className="absolute top-1.5 right-4 h-2 w-2 rounded-full bg-rose-500" />
-                )}
-                {item.id === 'students' && pendingPickupsCount > 0 && (
-                  <span className="absolute top-1.5 right-4 h-2 w-2 rounded-full bg-amber-500" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      <ShowcaseBottomNav
+        className="md:hidden pb-1"
+        activeId={activeTab}
+        onSelect={(id) => onTabChange(id as AdminTab)}
+        accentColor="#D97706"
+        items={NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const badge =
+            item.id === 'monitor'
+              ? openAlertsCount
+              : item.id === 'students'
+              ? pendingPickupsCount
+              : undefined;
+          return {
+            id: item.id,
+            label: item.label,
+            icon: <Icon className="h-4 w-4" />,
+            badge: badge && badge > 0 ? badge : undefined,
+            badgeLabel: badge
+              ? `${badge} ${item.id === 'monitor' ? 'open alerts' : 'pending requests'}`
+              : undefined,
+          };
+        })}
+      />
     </div>
   );
 };

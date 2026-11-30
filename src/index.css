@@ -4,10 +4,27 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --editorial-cream: #FAF8F3;
+  --editorial-parchment: #F2EDE2;
+  --editorial-card: #FFFFFF;
+  --editorial-border: #E6E1D6;
+  --editorial-ink: #141820;
+  --editorial-muted: #475569;
+  --editorial-amber: #D97706;
+  --editorial-amber-dark: #B45309;
+  --editorial-cobalt: #1D4ED8;
+  --editorial-emerald: #047857;
+  --editorial-crimson: #DC2626;
+}
+
 @layer base {
   html,
   body {
     height: 100%;
+    background-color: var(--editorial-cream);
+    color: var(--editorial-ink);
+    overflow-x: clip;
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
   }

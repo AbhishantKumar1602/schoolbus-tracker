@@ -317,7 +317,9 @@ service cloud.firestore {
               && request.resource.data.busId == request.auth.token.busId
               && request.resource.data.type in ['late_start', 'long_stop', 'off_route', 'overspeed', 'sos', 'breakdown', 'delay']
               && request.resource.data.message is string
-              && request.resource.data.message.size() <= 500)
+              && request.resource.data.message.size() <= 500
+              && request.resource.data.resolved == false
+              && !request.resource.data.keys().hasAny(['acknowledgedAt']))
         );
 
         allow update, delete: if isSchoolAdmin(slug) && isOrgActive(slug);

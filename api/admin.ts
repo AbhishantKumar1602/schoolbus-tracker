@@ -951,12 +951,12 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       const busNumber = String(body.busNumber || 'Bus').slice(0, 40);
       const driverName = String(body.driverName || 'Driver').slice(0, 80);
       const message = String(body.message || 'SOS Emergency').slice(0, 300);
-      const lat = Number(body.lat);
-      const lng = Number(body.lng);
-      const mapsUrl =
-        Number.isFinite(lat) && Number.isFinite(lng)
-          ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
-          : '';
+      const point =
+        typeof body.lat === 'number' && Number.isFinite(body.lat) && Math.abs(body.lat) <= 90 &&
+        typeof body.lng === 'number' && Number.isFinite(body.lng) && Math.abs(body.lng) <= 180
+          ? { lat: body.lat, lng: body.lng }
+          : null;
+      const mapsUrl = point ? `https://www.google.com/maps/search/?api=1&query=${point.lat},${point.lng}` : '';
 
       const orgSnap = await db.collection('organizations').doc(orgSlug).get();
       const orgData = orgSnap.exists ? (orgSnap.data() as { name?: string; adminEmail?: string }) : {};
@@ -990,8 +990,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
             busNumber,
             driverName,
             message,
-            lat: Number.isFinite(lat) ? lat : null,
-            lng: Number.isFinite(lng) ? lng : null,
+            lat: point?.lat ?? null,
+            lng: point?.lng ?? null,
             mapsUrl,
             timestamp: new Date().toISOString(),
           });

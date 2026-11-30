@@ -12,6 +12,11 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import BlurText from '../components/reactbits/BlurText';
+import CountUp from '../components/reactbits/CountUp';
+import Magnet from '../components/reactbits/Magnet';
+import SpotlightCard from '../components/reactbits/SpotlightCard';
+import StatusMark from '../components/reactbits/StatusMark';
 import { useTransport } from '../services/realtimeStore';
 import type { Organization } from '../types/models';
 import { useEscapeKey } from '../utils/useEscapeKey';
@@ -136,32 +141,41 @@ export const SuperAdminPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-dvh bg-slate-50 text-slate-900">
+    <div className="min-h-dvh bg-[#FAF8F3]/75 text-[#141820]">
       {/* Top CEO Bar */}
-      <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 py-3">
+      <header className="sticky top-0 z-20 bg-[#FAF8F3]/90 backdrop-blur-md border-b border-[#E6E1D6] px-4 py-3">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#D97706] to-[#B45309] text-white flex items-center justify-center shrink-0 shadow-sm">
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm font-extrabold text-slate-900 truncate">
-                Super Admin Console
-              </h1>
-              <p className="text-[11px] text-slate-500 truncate">
+              <div className="flex items-center gap-2">
+                <BlurText
+                  text="Super Admin Console"
+                  animateBy="words"
+                  delay={40}
+                  trigger="load"
+                  className="text-sm font-extrabold text-[#141820]"
+                />
+                <StatusMark status="running" color="#047857" size={14} />
+              </div>
+              <p className="text-[11px] text-[#475569] truncate">
                 Organization Registry • {session?.loginId}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={logoutPortal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
-          </button>
+          <Magnet padding={16} magnetStrength={4}>
+            <button
+              type="button"
+              onClick={logoutPortal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F2EDE2] hover:bg-[#E6E1D6] text-[#141820] border border-[#E6E1D6] text-xs font-bold transition cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          </Magnet>
         </div>
       </header>
 
@@ -204,20 +218,39 @@ export const SuperAdminPage: React.FC = () => {
 
         {/* KPI Row */}
         <div className="grid grid-cols-3 gap-3">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+          <SpotlightCard
+            theme="light"
+            spotlightColor="rgba(59, 130, 246, 0.14)"
+            borderGlow={0.35}
+            className="!rounded-2xl !p-4 border border-slate-200"
+          >
             <div className="text-xs text-slate-500 font-medium">Registered Schools</div>
             <div className="text-2xl font-extrabold text-slate-900 mt-1">
-              {organizations.length}
+              <CountUp to={organizations.length} trigger="load" duration={0.7} />
             </div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+          </SpotlightCard>
+          <SpotlightCard
+            theme="light"
+            spotlightColor="rgba(16, 185, 129, 0.14)"
+            borderGlow={0.35}
+            className="!rounded-2xl !p-4 border border-slate-200"
+          >
             <div className="text-xs text-slate-500 font-medium">Active Portals</div>
-            <div className="text-2xl font-extrabold text-emerald-600 mt-1">{activeCount}</div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+            <div className="text-2xl font-extrabold text-emerald-600 mt-1">
+              <CountUp to={activeCount} trigger="load" duration={0.7} />
+            </div>
+          </SpotlightCard>
+          <SpotlightCard
+            theme="light"
+            spotlightColor="rgba(245, 158, 11, 0.14)"
+            borderGlow={0.35}
+            className="!rounded-2xl !p-4 border border-slate-200"
+          >
             <div className="text-xs text-slate-500 font-medium">Suspended</div>
-            <div className="text-2xl font-extrabold text-amber-600 mt-1">{suspendedCount}</div>
-          </div>
+            <div className="text-2xl font-extrabold text-amber-600 mt-1">
+              <CountUp to={suspendedCount} trigger="load" duration={0.7} />
+            </div>
+          </SpotlightCard>
         </div>
 
         {/* Section Header + Add School Button */}
@@ -247,12 +280,16 @@ export const SuperAdminPage: React.FC = () => {
             const isActive = org.status === 'active';
             const isToggling = togglingSlug === org.slug;
             return (
-              <div
+              <SpotlightCard
                 key={org.id}
-                className={`bg-white border rounded-2xl p-4 shadow-sm space-y-3 transition ${
-                  isActive ? 'border-slate-200' : 'border-amber-200 bg-amber-50/20 opacity-85'
+                theme="light"
+                spotlightColor={isActive ? 'rgba(37, 99, 235, 0.11)' : 'rgba(245, 158, 11, 0.12)'}
+                borderGlow={0.3}
+                className={`border !rounded-2xl !p-4 transition ${
+                  isActive ? 'border-slate-200' : 'border-amber-200 !bg-amber-50/20 opacity-85'
                 }`}
               >
+                <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-3 min-w-0">
                     <div
@@ -362,7 +399,8 @@ export const SuperAdminPage: React.FC = () => {
                     /{org.slug}
                   </button>
                 </div>
-              </div>
+                </div>
+              </SpotlightCard>
             );
           })}
         </div>

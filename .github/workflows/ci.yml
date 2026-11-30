@@ -19,11 +19,23 @@ jobs:
           node-version: 20
           cache: npm
 
+      - name: Set up Java for the Firestore emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Install dependencies
         run: npm ci
 
       - name: Run Vitest unit & UAT logic tests
         run: npm test
+
+      - name: Verify Firestore access controls (required)
+        run: >-
+          npx --yes firebase-tools@15.37.0 emulators:exec
+          --project demo-schoolbus-rules --only firestore
+          "npm run test:rules"
 
       - name: Typecheck & production build
         run: npm run build

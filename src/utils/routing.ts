@@ -1,8 +1,10 @@
 import { getDistanceKm } from './geo';
 
-const OSRM_BASE_URL = (
-  import.meta.env.VITE_OSRM_BASE_URL || 'https://router.project-osrm.org'
-).replace(/\/+$/, '');
+const configuredRoutingUrl = (import.meta.env.VITE_OSRM_BASE_URL || '').trim().replace(/\/+$/, '');
+const OSRM_BASE_URL = configuredRoutingUrl &&
+  !/^https?:\/\/router\.project-osrm\.org(?:[:/]|$)/i.test(configuredRoutingUrl)
+  ? configuredRoutingUrl
+  : '';
 
 export interface RoadRouteResult {
   coordinates: [number, number][];
@@ -49,6 +51,7 @@ export async function fetchRoadRoute(
   const fallbackDuration = Math.max(60, Math.round((fallbackDistMeters / 1000 / 24) * 3600));
 
   try {
+    if (!OSRM_BASE_URL) throw new Error('Approved routing provider not configured');
     const params = new URLSearchParams({
       overview: 'full',
       geometries: 'geojson',
@@ -88,7 +91,6 @@ export async function fetchRoadRoute(
       ],
       distanceMeters: fallbackDistMeters,
       durationSeconds: fallbackDuration,
-      nextInstruction: 'Follow direct path toward stop',
       isFallback: true,
     };
   }
@@ -137,6 +139,7 @@ export async function fetchMultiStopRouteSummary(
     Math.max(60, Math.round((fallbackDistMeters / 1000 / 24) * 3600)) + dwellSeconds;
 
   try {
+    if (!OSRM_BASE_URL) throw new Error('Approved routing provider not configured');
     const coordStr = waypoints.map(([lat, lng]) => `${lng},${lat}`).join(';');
     const url = `${OSRM_BASE_URL}/route/v1/driving/${coordStr}?overview=full&geometries=geojson`;
     const res = await fetch(url, { signal });
@@ -262,7 +265,7 @@ export async function optimizeRoadTripOrder(
   stops: { id: string; lat: number; lng: number }[],
   signal?: AbortSignal
 ): Promise<OptimizedRoadTripResult | null> {
-  if (stops.length === 0) return null;
+  if (!OSRM_BASE_URL || stops.length === 0) return null;
 
   const hasFixedEnd = endLat !== null && endLng !== null;
   const allCoords: [number, number][] = [

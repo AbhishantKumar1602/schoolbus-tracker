@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
-import { FileText, ShieldCheck, X } from 'lucide-react';
+import { FileText, X } from 'lucide-react';
 import { useEscapeKey } from '../utils/useEscapeKey';
+import BlurText from './reactbits/BlurText';
+import GlareHover from './reactbits/GlareHover';
+import StatusMark from './reactbits/StatusMark';
 
 export type LegalDocTab = 'privacy' | 'terms' | 'grievance';
 
@@ -12,11 +15,11 @@ interface LegalModalProps {
 }
 
 const GRIEVANCE_NAME =
-  import.meta.env.VITE_GRIEVANCE_OFFICER_NAME || 'Grievance Officer (Platform Compliance Desk)';
+  import.meta.env.VITE_GRIEVANCE_OFFICER_NAME || 'SliceCode';
 const GRIEVANCE_EMAIL =
-  import.meta.env.VITE_GRIEVANCE_OFFICER_EMAIL || 'privacy@schoolbus-portal.in';
+  import.meta.env.VITE_GRIEVANCE_OFFICER_EMAIL || 'connect.slicecode@gmail.com';
 const GRIEVANCE_PHONE =
-  import.meta.env.VITE_GRIEVANCE_OFFICER_PHONE || 'Contact your School Transport Desk';
+  import.meta.env.VITE_GRIEVANCE_OFFICER_PHONE || '9929321602';
 
 export const LegalModal: React.FC<LegalModalProps> = ({
   initialTab,
@@ -30,22 +33,30 @@ export const LegalModal: React.FC<LegalModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Legal, Privacy & Compliance"
+      className="fixed inset-0 z-50 bg-[#141820]/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-xl flex flex-col max-h-[88dvh]"
+        className="bg-[#FAF8F3] w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-[#E6E1D6] shadow-2xl shadow-stone-900/20 flex flex-col max-h-[88dvh] overflow-hidden"
       >
-        <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center">
-              <ShieldCheck className="h-5 w-5" />
+        <div className="flex items-center justify-between gap-2 px-5 py-4 bg-[#FFFFFF] border-b border-[#E6E1D6]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-emerald-50 border border-emerald-200 text-[#047857] flex items-center justify-center shrink-0">
+              <StatusMark status="done" doneColor="#047857" size={20} />
             </div>
-            <div>
-              <h2 className="text-sm font-extrabold text-slate-900">
-                Legal, Privacy &amp; Compliance
+            <div className="min-w-0">
+              <h2 className="text-sm font-extrabold text-[#141820]">
+                <BlurText
+                  text="Legal, Privacy & Compliance"
+                  trigger="load"
+                  delay={25}
+                  stepDuration={0.22}
+                />
               </h2>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-[#475569]">
                 DPDP Act 2023 • Notice Version DPDP-2025-v1
               </p>
             </div>
@@ -54,18 +65,20 @@ export const LegalModal: React.FC<LegalModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close legal modal"
-            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600"
+            className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-[#F2EDE2] hover:bg-[#E6E1D6] text-[#141820] flex items-center justify-center transition cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 mx-5 mt-3 rounded-xl">
+        <div className="grid grid-cols-3 gap-1 bg-[#F2EDE2] border border-[#E6E1D6] p-1 mx-5 mt-3 rounded-xl">
           <button
             type="button"
             onClick={() => setTab('privacy')}
-            className={`py-1.5 rounded-lg text-xs font-bold transition ${
-              tab === 'privacy' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+            className={`min-h-[44px] py-1.5 px-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              tab === 'privacy'
+                ? 'bg-[#FFFFFF] text-[#141820] shadow-xs ring-1 ring-[#D97706]/40'
+                : 'text-[#475569] hover:text-[#141820]'
             }`}
           >
             Privacy Policy
@@ -73,8 +86,10 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('terms')}
-            className={`py-1.5 rounded-lg text-xs font-bold transition ${
-              tab === 'terms' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+            className={`min-h-[44px] py-1.5 px-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              tab === 'terms'
+                ? 'bg-[#FFFFFF] text-[#141820] shadow-xs ring-1 ring-[#D97706]/40'
+                : 'text-[#475569] hover:text-[#141820]'
             }`}
           >
             Terms of Use
@@ -82,19 +97,21 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('grievance')}
-            className={`py-1.5 rounded-lg text-xs font-bold transition ${
-              tab === 'grievance' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+            className={`min-h-[44px] py-1.5 px-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              tab === 'grievance'
+                ? 'bg-[#FFFFFF] text-[#141820] shadow-xs ring-1 ring-[#D97706]/40'
+                : 'text-[#475569] hover:text-[#141820]'
             }`}
           >
             Grievance &amp; SLA
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto text-xs text-slate-700 leading-relaxed space-y-3.5">
+        <div className="p-5 overflow-y-auto text-xs text-[#334155] leading-relaxed space-y-3.5">
           {tab === 'privacy' && (
             <>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   1. Roles under the DPDP Act, 2023
                 </h3>
                 <p>
@@ -105,7 +122,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   2. Data Collected &amp; Strict Purpose Limitation
                 </h3>
                 <ul className="list-disc pl-4 space-y-1">
@@ -126,7 +143,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </ul>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   3. Data Retention &amp; Erasure
                 </h3>
                 <p>
@@ -137,7 +154,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   4. Sub-Processors &amp; Hosting
                 </h3>
                 <ul className="list-disc pl-4 space-y-1">
@@ -162,7 +179,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           {tab === 'terms' && (
             <>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   1. AIS-140 &amp; Regulatory Hardware Notice (Important)
                 </h3>
                 <p className="bg-amber-50 border border-amber-200 text-amber-950 rounded-xl p-3">
@@ -175,7 +192,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   2. Authorized Use &amp; Tenant Isolation
                 </h3>
                 <p>
@@ -186,7 +203,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   3. Driver On-Duty GPS Rules
                 </h3>
                 <p>
@@ -196,7 +213,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   4. School Onboarding Obligations
                 </h3>
                 <p>
@@ -211,33 +228,50 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           {tab === 'grievance' && (
             <>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   1. Grievance Officer Contact
                 </h3>
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
-                  <div>
-                    <strong>Platform Grievance Officer:</strong> {GRIEVANCE_NAME}
-                  </div>
-                  <div>
-                    <strong>Email:</strong> <span className="font-mono">{GRIEVANCE_EMAIL}</span>
-                  </div>
-                  <div>
-                    <strong>Phone:</strong> {GRIEVANCE_PHONE}
-                  </div>
-                  {schoolName && (
-                    <div className="pt-1.5 border-t border-slate-200 mt-1.5">
-                      <strong>School Transport Desk ({schoolName}):</strong>{' '}
-                      {schoolAdminEmail ? (
-                        <span className="font-mono">{schoolAdminEmail}</span>
-                      ) : (
-                        'Contact your School Administration Office'
-                      )}
+                <GlareHover
+                  width="100%"
+                  background="#FFFFFF"
+                  borderRadius="0.75rem"
+                  borderColor="#A7F3D0"
+                  glareColor="#047857"
+                  glareOpacity={0.14}
+                  className="block"
+                >
+                  <div className="w-full p-3.5 space-y-1.5 text-left">
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-emerald-100">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[#047857] text-[10px] font-extrabold uppercase tracking-wider">
+                        DPDP Designated Officer
+                      </span>
                     </div>
-                  )}
-                </div>
+                    <div className="text-[#141820]">
+                      <strong>Platform Grievance Officer:</strong> {GRIEVANCE_NAME}
+                    </div>
+                    <div>
+                      <strong>Email:</strong>{' '}
+                      <span className="font-mono text-[#141820]">{GRIEVANCE_EMAIL}</span>
+                    </div>
+                    <div>
+                      <strong>Phone:</strong>{' '}
+                      <span className="font-mono text-[#141820]">{GRIEVANCE_PHONE}</span>
+                    </div>
+                    {schoolName && (
+                      <div className="pt-1.5 border-t border-[#E6E1D6] mt-1.5">
+                        <strong>School Transport Desk ({schoolName}):</strong>{' '}
+                        {schoolAdminEmail ? (
+                          <span className="font-mono text-[#141820]">{schoolAdminEmail}</span>
+                        ) : (
+                          'Contact your School Administration Office'
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </GlareHover>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   2. Data Breach Notification SLA
                 </h3>
                 <p>
@@ -250,7 +284,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-sm mb-1">
+                <h3 className="font-extrabold text-[#141820] text-sm mb-1">
                   3. Exercising Data Principal Rights
                 </h3>
                 <p>
@@ -264,18 +298,26 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           )}
         </div>
 
-        <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-            <FileText className="h-3.5 w-3.5" />
+        <div className="px-5 py-3 bg-[#FFFFFF] border-t border-[#E6E1D6] flex items-center justify-between gap-3">
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-[#475569]">
+            <FileText className="h-3.5 w-3.5 text-[#D97706] shrink-0" />
             Draft compliance notice — have legal counsel review before commercial launch
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+          <GlareHover
+            borderRadius="0.75rem"
+            borderColor="transparent"
+            background="transparent"
+            glareColor="#FBBF24"
+            glareOpacity={0.22}
           >
-            Close
-          </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#141820] hover:bg-[#1E293B] text-[#FAF8F3] text-xs font-bold transition cursor-pointer"
+            >
+              Close
+            </button>
+          </GlareHover>
         </div>
       </div>
     </div>
@@ -298,28 +340,28 @@ export const LegalFooterLinks: React.FC<LegalFooterLinksProps> = ({
   return (
     <>
       <div
-        className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-400 ${className}`}
+        className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-[#475569] ${className}`}
       >
         <button
           type="button"
           onClick={() => setOpenTab('privacy')}
-          className="hover:text-slate-700 underline underline-offset-2"
+          className="hover:text-[#D97706] underline underline-offset-2 transition cursor-pointer"
         >
           Privacy Policy
         </button>
-        <span>•</span>
+        <span className="text-[#94A3B8]">•</span>
         <button
           type="button"
           onClick={() => setOpenTab('terms')}
-          className="hover:text-slate-700 underline underline-offset-2"
+          className="hover:text-[#D97706] underline underline-offset-2 transition cursor-pointer"
         >
           Terms of Use
         </button>
-        <span>•</span>
+        <span className="text-[#94A3B8]">•</span>
         <button
           type="button"
           onClick={() => setOpenTab('grievance')}
-          className="hover:text-slate-700 underline underline-offset-2"
+          className="hover:text-[#D97706] underline underline-offset-2 transition cursor-pointer"
         >
           Grievance Officer
         </button>

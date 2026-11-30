@@ -33,10 +33,16 @@ import {
 } from 'lucide-react';
 import { waitForPendingWrites } from 'firebase/firestore';
 import { LeafletMap, type MapPinItem } from '../components/LeafletMap';
+import BlurText from '../components/reactbits/BlurText';
+import ShinyText from '../components/reactbits/ShinyText';
+import SpotlightCard from '../components/reactbits/SpotlightCard';
+import StatusMark from '../components/reactbits/StatusMark';
 import { db } from '../services/firebase';
 import { useTransport } from '../services/realtimeStore';
 import type { AttendanceStatus, Driver, Student, TripType } from '../types/models';
 import { formatDistance, getDistanceKm } from '../utils/geo';
+import { getGpsSignalStatus } from '../utils/gpsStatus';
+import type { IncidentReceipt } from '../utils/incidentDelivery';
 import { usePortalLang, type PortalLang } from '../utils/i18n';
 import { useEscapeKey } from '../utils/useEscapeKey';
 import {
@@ -153,6 +159,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     routes,
     students,
     trips,
+    alerts,
     school,
     startTrip,
     markStudentAttendance,
@@ -160,6 +167,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     updateBusLiveLocation,
     setBusGpsActive,
     reportDriverIncident,
+    watchIncidentAcknowledgement,
     recordDriverTrackingConsent,
   } = useTransport();
 
@@ -203,6 +211,15 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   const [incidentKind, setIncidentKind] = useState<IncidentKind>('sos');
   const [incidentNote, setIncidentNote] = useState('');
   const [incidentBanner, setIncidentBanner] = useState<string | null>(null);
+  const [incidentSending, setIncidentSending] = useState(false);
+  const incidentSendingRef = useRef(false);
+  const [sosReceipt, setSosReceipt] = useState<IncidentReceipt | null>(null);
+  const [sosAcknowledged, setSosAcknowledged] = useState(false);
+
+  useEffect(() => {
+    if (!sosReceipt || sosReceipt.delivery === 'preview' || sosReceipt.delivery === 'unconfirmed') return;
+    return watchIncidentAcknowledgement(sosReceipt.id, () => setSosAcknowledged(true));
+  }, [sosReceipt, watchIncidentAcknowledgement]);
   const [undoAction, setUndoAction] = useState<UndoAction | null>(null);
   const [preTripModalOpen, setPreTripModalOpen] = useState(false);
   const [preTripChecks, setPreTripChecks] = useState({
@@ -216,7 +233,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   const [drivingModeOverridden, setDrivingModeOverridden] = useState(false);
   const [lowBatteryPct, setLowBatteryPct] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  useEscapeKey(incidentModalOpen, () => setIncidentModalOpen(false));
+  useEscapeKey(incidentModalOpen && !incidentSending, () => setIncidentModalOpen(false));
   useEscapeKey(safetyModalOpen, () => setSafetyModalOpen(false));
   useEscapeKey(trackingConsentOpen, () => setTrackingConsentOpen(false));
   useEscapeKey(preTripModalOpen, () => setPreTripModalOpen(false));
@@ -302,10 +319,43 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
 
   const busLat = bus?.liveLocation?.lat ?? school.lat + 0.008;
   const busLng = bus?.liveLocation?.lng ?? school.lng - 0.006;
+  const hasFreshDriverFix = isOnDuty && getGpsSignalStatus(bus?.liveLocation, nowMs).isLive;
+  const liveDriverRoute = hasFreshDriverFix && roadRoute && !roadRoute.isFallback ? roadRoute : null;
+
+  // A heartbeat must acquire a new fix, not refresh the timestamp on cached coordinates.
+  const refreshLiveFix = () => {
+    if (
+      !isOnDutyRef.current || watchIdRef.current === null ||
+      document.visibilityState !== 'visible' || !navigator.onLine || !('geolocation' in navigator)
+    ) return;
+    const requestedBusId = busRef.current?.id;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const currentBus = busRef.current;
+        const now = Date.now();
+        if (!currentBus || currentBus.id !== requestedBusId || !isOnDutyRef.current ||
+          watchIdRef.current === null || document.visibilityState !== 'visible' || !navigator.onLine ||
+          now - lastGpsPushAtRef.current < 5000 || now - pos.timestamp > 5000) return;
+        lastGpsPushAtRef.current = now;
+        void updateLocRef.current(
+          currentBus.id,
+          Number(pos.coords.latitude.toFixed(6)),
+          Number(pos.coords.longitude.toFixed(6)),
+          'running',
+          pos.coords.speed !== null && pos.coords.speed >= 0 ? Math.round(pos.coords.speed * 3.6) : undefined,
+          Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : undefined,
+          true
+        ).catch(() => { /* A failed write must not refresh the remote GPS indicator. */ });
+      },
+      () => { /* The last known fix will age out naturally. */ },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
+    );
+  };
 
   useEffect(() => {
     const goOnline = () => {
       setIsOnline(true);
+      refreshLiveFix();
       if (db) {
         waitForPendingWrites(db)
           .then(() => setPendingOfflineCount(0))
@@ -327,27 +377,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             .request('screen')
             .catch(() => {});
         }
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            const currentBus = busRef.current;
-            if (currentBus && isOnDutyRef.current) {
-              lastGpsPushAtRef.current = Date.now();
-              updateLocRef.current(
-                currentBus.id,
-                Number(pos.coords.latitude.toFixed(6)),
-                Number(pos.coords.longitude.toFixed(6)),
-                'running',
-                pos.coords.speed !== null && pos.coords.speed >= 0
-                  ? Math.round(pos.coords.speed * 3.6)
-                  : undefined,
-                Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : undefined,
-                true
-              );
-            }
-          },
-          () => {},
-          { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
-        );
+        refreshLiveFix();
       }
     };
     window.addEventListener('online', goOnline);
@@ -595,7 +625,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
 
   // Fetch active leg road route (Bus -> Stop #1), debounced to avoid hammering OSRM on every GPS ping
   useEffect(() => {
-    if (!effectiveNavTarget) {
+    if (!effectiveNavTarget || !hasFreshDriverFix) {
+      lastOsrmFetchRef.current = null;
+      setRouteLoading(false);
       setRoadRoute(null);
       return;
     }
@@ -624,7 +656,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
         if (!controller.signal.aborted) setRouteLoading(false);
       });
     return () => controller.abort();
-  }, [busLat, busLng, effectiveNavTarget?.lat, effectiveNavTarget?.lng]);
+  }, [busLat, busLng, effectiveNavTarget?.lat, effectiveNavTarget?.lng, hasFreshDriverFix]);
 
   // Fetch continuing road chain (Stop #1 -> Stop #2 -> ... -> School)
   useEffect(() => {
@@ -704,21 +736,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   // 15-second GPS heartbeat strictly while On Duty & Location Service is ON
   useEffect(() => {
     if (!gpsStreamOn || !isOnDuty) return;
-    const sendHeartbeat = () => {
-      if (!isOnDutyRef.current) return;
-      const currentBus = busRef.current;
-      if (!currentBus?.liveLocation) return;
-      updateLocRef.current(
-        currentBus.id,
-        currentBus.liveLocation.lat,
-        currentBus.liveLocation.lng,
-        isOnDutyRef.current ? 'running' : currentBus.status,
-        currentBus.liveLocation.speedKmh,
-        currentBus.liveLocation.accuracyMeters,
-        true
-      );
-    };
-    const timer = window.setInterval(sendHeartbeat, 15000);
+    const timer = window.setInterval(refreshLiveFix, 15000);
     const handleUnload = () => {
       const currentBus = busRef.current;
       if (currentBus) setGpsActiveRef.current(currentBus.id, false);
@@ -728,7 +746,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
       window.clearInterval(timer);
       window.removeEventListener('beforeunload', handleUnload);
     };
-  }, [gpsStreamOn]);
+  }, [gpsStreamOn, isOnDuty]);
 
   useEffect(() => {
     if (!isOnDuty) return;
@@ -810,6 +828,13 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     }, 40);
   };
 
+  const handleSosKey = (e: React.KeyboardEvent<HTMLButtonElement>, starting: boolean) => {
+    if (e.key !== ' ' && e.key !== 'Enter') return;
+    e.preventDefault();
+    if (!starting) cancelSosHold();
+    else if (!e.repeat) startSosHold();
+  };
+
   const handleDriverSignIn = (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
@@ -862,8 +887,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     setGpsStreamOn(true);
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        if (!isOnDutyRef.current) return;
         const now = Date.now();
+        if (!isOnDutyRef.current || document.visibilityState !== 'visible' ||
+          !navigator.onLine || now - pos.timestamp > 5000) return;
         const speedKmh =
           pos.coords.speed !== null && pos.coords.speed >= 0
             ? Math.round(pos.coords.speed * 3.6)
@@ -878,7 +904,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           const accuracyMeters = Number.isFinite(pos.coords.accuracy)
             ? Math.round(pos.coords.accuracy)
             : undefined;
-          updateLocRef.current(
+          void updateLocRef.current(
             currentBus.id,
             Number(pos.coords.latitude.toFixed(6)),
             Number(pos.coords.longitude.toFixed(6)),
@@ -886,13 +912,12 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             speedKmh,
             accuracyMeters,
             true
-          );
+          ).catch(() => { /* Keep the last confirmed location rather than claiming a fresh update. */ });
         }
       },
       (err) => {
-        setGpsError(err.message || 'Location permission blocked. Please enable Location Service.');
-        setGpsStreamOn(false);
-        if (busRef.current) setGpsActiveRef.current(busRef.current.id, false);
+        setGpsError(err.message || 'Could not acquire GPS. Check location settings.');
+        if (err.code === 1) disconnectLocationService();
       },
       { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
     );
@@ -909,11 +934,17 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
 
   const startDutyConfirmed = async () => {
     if (!bus) return;
-    alertedNearIdsRef.current.clear();
-    isOnDutyRef.current = true;
-    await startTrip(bus.id, tripType);
-    if (!gpsStreamOn && 'geolocation' in navigator) {
-      connectLocationService();
+    try {
+      const started = await startTrip(bus.id, tripType);
+      if (!started) {
+        setIncidentBanner('Duty did not start. Check the bus and driver assignment with dispatch.');
+        return;
+      }
+      alertedNearIdsRef.current.clear();
+      isOnDutyRef.current = true;
+      if (!gpsStreamOn) connectLocationService();
+    } catch {
+      setIncidentBanner('Duty start could not be confirmed. Check with dispatch before departing.');
     }
   };
 
@@ -1033,32 +1064,44 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
     }
   };
 
+  const schoolPhone = school.phone?.replace(/[^+\d]/g, '');
+  const hasSosAcknowledgement = sosAcknowledged || Boolean(
+    sosReceipt?.delivery === 'unconfirmed' &&
+    alerts.some((alert) => alert.id === sosReceipt.id && alert.acknowledgedAt)
+  );
+
   const handleSendIncident = async () => {
-    if (!bus) return;
-    const defaultNote =
-      incidentKind === 'delay'
-        ? 'Running ~15 minutes behind schedule due to traffic'
-        : incidentKind === 'breakdown'
-        ? 'Vehicle breakdown — backup bus requested'
-        : 'Immediate assistance required';
-    await reportDriverIncident(
-      bus.id,
-      driver?.name || 'Driver',
-      incidentKind,
-      incidentNote.trim() || defaultNote,
-      busLat,
-      busLng
-    );
-    const label =
-      incidentKind === 'sos'
-        ? 'SOS Emergency Alert'
-        : incidentKind === 'breakdown'
-        ? 'Breakdown Report'
-        : 'Traffic Delay Notice';
-    setIncidentModalOpen(false);
-    setIncidentNote('');
-    setIncidentBanner(`${label} sent to School Admin with your live location.`);
-    window.setTimeout(() => setIncidentBanner(null), 5500);
+    if (!bus || incidentSendingRef.current) return;
+    incidentSendingRef.current = true;
+    setIncidentSending(true);
+    setIncidentBanner(null);
+    const kind = incidentKind;
+    const defaultNote = kind === 'delay'
+      ? 'Running behind schedule due to traffic'
+      : kind === 'breakdown' ? 'Vehicle breakdown. Backup bus requested.' : 'Immediate assistance required';
+    const fix = bus.liveLocation;
+    const liveFix = fix && bus.status === 'running' && getGpsSignalStatus(fix, Date.now()).isLive
+      ? { lat: fix.lat, lng: fix.lng }
+      : undefined;
+
+    try {
+      const receipt = await reportDriverIncident(bus.id, driver?.name || 'Driver', kind, incidentNote.trim() || defaultNote, liveFix);
+      setIncidentModalOpen(false);
+      setIncidentNote('');
+      if (kind === 'sos') {
+        setSosAcknowledged(false);
+        setSosReceipt(receipt);
+      } else {
+        setIncidentBanner(receipt.delivery === 'preview' ? 'Preview only: no real alert was sent.'
+          : receipt.delivery === 'unconfirmed' ? 'Delivery not confirmed. The report may sync later. Call the school if urgent.'
+          : 'Report recorded in the school dashboard.');
+      }
+    } catch {
+      setIncidentBanner('Could not confirm the alert. If urgent, call the school or emergency services when safe.');
+    } finally {
+      incidentSendingRef.current = false;
+      setIncidentSending(false);
+    }
   };
 
   // LIGHT-THEMED DRIVER LOGIN GATE
@@ -1224,23 +1267,33 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
   return (
     <div className="space-y-3 pb-16">
       {/* UBER / SHUTTLE COMPACT LIGHT HEADER BAR */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-3.5 shadow-sm space-y-3">
+      <SpotlightCard
+        theme="light"
+        spotlightColor={isOnDuty ? 'rgba(16, 185, 129, 0.14)' : 'rgba(217, 119, 6, 0.12)'}
+        borderGlow={0.35}
+        className="!rounded-3xl !p-3.5 border border-[#E6E1D6] shadow-sm"
+      >
+      <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`h-10 w-10 rounded-2xl flex items-center justify-center shrink-0 border ${
                 isOnDuty
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : 'bg-blue-50 text-blue-700 border-blue-200'
+                  : 'bg-amber-50 text-amber-700 border-amber-200'
               }`}
             >
-              <BusIcon className="h-5 w-5" />
+              <StatusMark decorative status={isOnDuty ? 'running' : 'pending'} progress={1} color={isOnDuty ? '#047857' : '#D97706'} size={20} />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-sm font-extrabold text-slate-900">
-                  {bus?.busNumber || 'NO BUS'}
-                </span>
+                <BlurText
+                  text={bus?.busNumber || 'NO BUS'}
+                  animateBy="letters"
+                  delay={25}
+                  trigger="load"
+                  className="text-sm font-extrabold text-[#141820]"
+                />
                 <span className="text-xs font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
                   {bus?.plate}
                 </span>
@@ -1400,6 +1453,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             onPointerUp={cancelSosHold}
             onPointerLeave={cancelSosHold}
             onPointerCancel={cancelSosHold}
+            onKeyDown={(e) => handleSosKey(e, true)}
+            onKeyUp={(e) => handleSosKey(e, false)}
+            onBlur={cancelSosHold}
             className="relative overflow-hidden select-none touch-none min-h-[44px] px-3.5 py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-xs flex items-center gap-1"
           >
             <span
@@ -1426,6 +1482,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           </button>
         </div>
       </div>
+      </SpotlightCard>
 
       {/* Keep Screen On + GPS Accuracy + Low Battery + GPS Signal Lost Banners */}
       {isOnDuty && (
@@ -1492,10 +1549,23 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
         </div>
       )}
 
-      {incidentBanner && (
-        <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl p-3 text-xs font-bold flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 text-rose-600 shrink-0" />
-          {incidentBanner}
+      {((incidentBanner && !incidentModalOpen) || sosReceipt) && (
+        <div role="status" className="bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl p-3 text-xs font-bold space-y-2">
+          {incidentBanner && !incidentModalOpen && <p>{incidentBanner}</p>}
+          {sosReceipt && (
+            <>
+              <p>{sosReceipt.delivery === 'preview' ? 'SOS preview only. No real alert was sent.'
+                : hasSosAcknowledgement ? 'School dispatcher acknowledged your SOS.'
+                : sosReceipt.delivery === 'unconfirmed' ? 'SOS delivery not confirmed. It may sync later.'
+                : sosReceipt.delivery === 'webhook-accepted' ? 'SOS recorded and accepted by the notification service. No dispatcher acknowledgement yet.'
+                : 'SOS recorded in the school dashboard. No outside notification or dispatcher acknowledgement confirmed.'}</p>
+              {!hasSosAcknowledgement && sosReceipt.delivery !== 'preview' && (
+                <p>Do not wait for the app in an emergency. Call when it is safe.</p>
+              )}
+              <button type="button" className="underline" onClick={() => setSosReceipt(null)}>Dismiss status</button>
+            </>
+          )}
+          {schoolPhone && <a className="block underline" href={`tel:${schoolPhone}`}>Call school transport desk</a>}
         </div>
       )}
 
@@ -1548,13 +1618,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             </div>
             {effectiveNavTarget && (
               <div className="text-xs font-semibold text-blue-300">
-                {roadRoute
-                  ? `${formatDistance(roadRoute.distanceMeters / 1000)} • ${formatEtaMinutes(
-                      roadRoute.durationSeconds
-                    )}`
-                  : formatDistance(
-                      getDistanceKm(busLat, busLng, effectiveNavTarget.lat, effectiveNavTarget.lng)
-                    )}
+                {liveDriverRoute
+                  ? `${formatDistance(liveDriverRoute.distanceMeters / 1000)} • ${formatEtaMinutes(liveDriverRoute.durationSeconds)}`
+                  : 'Live route ETA unavailable'}
               </div>
             )}
           </div>
@@ -1570,6 +1636,9 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
               onPointerUp={cancelSosHold}
               onPointerLeave={cancelSosHold}
               onPointerCancel={cancelSosHold}
+              onKeyDown={(e) => handleSosKey(e, true)}
+              onKeyUp={(e) => handleSosKey(e, false)}
+              onBlur={cancelSosHold}
               className="relative overflow-hidden select-none touch-none min-h-[44px] px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center gap-1.5 shrink-0"
             >
               <span
@@ -1594,19 +1663,25 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[11px] font-semibold text-blue-100 flex items-center gap-1.5">
-                <span>
-                  {effectiveNavTarget.kind === 'school'
-                    ? 'FINAL STOP • SCHOOL'
-                    : tripType === 'morning'
-                    ? 'NEXT PICKUP'
-                    : 'NEXT HOME DROP'}
-                </span>
-                {roadRoute && (
+                <ShinyText
+                  text={
+                    effectiveNavTarget.kind === 'school'
+                      ? 'FINAL STOP • SCHOOL'
+                      : tripType === 'morning'
+                      ? 'NEXT PICKUP'
+                      : 'NEXT HOME DROP'
+                  }
+                  color="#dbeafe"
+                  shineColor="#ffffff"
+                  speed={3}
+                  className="text-[11px] font-extrabold"
+                />
+                {liveDriverRoute && (
                   <>
                     <span>•</span>
                     <span className="font-extrabold text-white">
-                      {formatDistance(roadRoute.distanceMeters / 1000)} •{' '}
-                      {formatEtaMinutes(roadRoute.durationSeconds)}
+                      {formatDistance(liveDriverRoute.distanceMeters / 1000)} •{' '}
+                      {formatEtaMinutes(liveDriverRoute.durationSeconds)}
                     </span>
                   </>
                 )}
@@ -1614,7 +1689,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
               </div>
               <div className="text-sm font-extrabold truncate">{effectiveNavTarget.name}</div>
               <div className="text-[11px] text-blue-100 truncate">
-                {roadRoute?.nextInstruction || effectiveNavTarget.subtitle}
+                {liveDriverRoute?.nextInstruction || effectiveNavTarget.subtitle}
               </div>
             </div>
           </div>
@@ -1638,7 +1713,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
           zoom={14}
           pins={pins}
           upcomingRoutePolyline={upcomingRouteCoords}
-          activeRoutePolyline={roadRoute?.coordinates}
+          activeRoutePolyline={liveDriverRoute?.coordinates}
           fitBoundsPoints={fitBoundsPoints}
           fitKey={`uber-${bus?.id || ''}-${effectiveNavTarget?.name || ''}-${
             manualOrderIds ? manualOrderIds.join(',') : osrmOrderedIds?.join(',') || ''
@@ -1667,7 +1742,13 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
 
       {/* UBER / SHUTTLE ACTIVE STOP ACTION CARD */}
       {effectiveNavTarget?.kind === 'student' && (
-        <div className="bg-white border-2 border-blue-200 rounded-3xl p-4 shadow-sm space-y-3">
+        <SpotlightCard
+          theme="light"
+          spotlightColor="rgba(29, 78, 216, 0.14)"
+          borderGlow={0.35}
+          className="!rounded-3xl !p-4 border-2 border-blue-200 shadow-sm"
+        >
+        <div className="space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -1760,6 +1841,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
             </div>
           )}
         </div>
+        </SpotlightCard>
       )}
 
       {/* AFTERNOON BOARDING AT SCHOOL GATE */}
@@ -2083,7 +2165,7 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
               <div>
                 <h3 className="text-base font-bold text-slate-900">Report Alert to School Admin</h3>
                 <p className="text-xs text-slate-500">
-                  Sends your bus number and live GPS coordinates immediately.
+                  Sends the bus number and includes GPS only if a current fix is available.
                 </p>
               </div>
             </div>
@@ -2135,9 +2217,17 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-900"
             />
 
+            {incidentBanner && <p role="alert" className="text-xs font-bold text-rose-800">{incidentBanner}</p>}
+            {incidentKind === 'sos' && (
+              <div className="text-xs text-rose-900">
+                In an emergency, call emergency services when safe. Do not wait for app confirmation.
+                {schoolPhone && <a className="block mt-2 font-bold underline" href={`tel:${schoolPhone}`}>Call school transport desk</a>}
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
+                disabled={incidentSending}
                 onClick={() => setIncidentModalOpen(false)}
                 className="flex-1 py-3 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
               >
@@ -2146,9 +2236,10 @@ export const DriverDutyPage: React.FC<DriverDutyPageProps> = ({
               <button
                 type="button"
                 onClick={handleSendIncident}
+                disabled={incidentSending}
                 className="flex-1 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold"
               >
-                Send Alert Now
+                {incidentSending ? 'Checking delivery…' : 'Send Alert Now'}
               </button>
             </div>
           </div>

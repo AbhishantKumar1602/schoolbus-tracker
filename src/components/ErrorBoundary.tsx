@@ -1,5 +1,8 @@
 import React from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
+import BlurText from './reactbits/BlurText';
+import GlareHover from './reactbits/GlareHover';
+import StatusMark from './reactbits/StatusMark';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -63,26 +66,37 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-dvh flex items-center justify-center bg-slate-50 px-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-6 text-center space-y-4 shadow-sm">
-            <div className="h-12 w-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
-              <AlertTriangle className="h-6 w-6" />
+        <div className="min-h-dvh flex items-center justify-center bg-[#FAF8F3] text-[#141820] px-4">
+          <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E6E1D6] rounded-3xl p-6 text-center space-y-4 shadow-xl shadow-stone-900/5">
+            <div className="h-14 w-14 rounded-2xl bg-rose-50 border border-rose-200 text-[#DC2626] flex items-center justify-center mx-auto">
+              <StatusMark status="failed" errorColor="#DC2626" size={32} />
             </div>
             <div>
-              <h1 className="text-base font-extrabold text-slate-900">Something went wrong</h1>
-              <p className="text-xs text-slate-500 mt-1">
+              <h1 className="text-base font-extrabold text-[#141820]">
+                <BlurText text="Something went wrong" trigger="load" delay={25} stepDuration={0.22} />
+              </h1>
+              <p className="text-xs text-[#475569] mt-1">
                 The portal encountered an unexpected error. Your saved data is safe—reload to
                 continue.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold"
+            <GlareHover
+              width="100%"
+              borderRadius="0.75rem"
+              borderColor="transparent"
+              background="transparent"
+              glareColor="#FBBF24"
+              glareOpacity={0.22}
             >
-              <RotateCcw className="h-4 w-4" />
-              Reload Portal
-            </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center justify-center gap-2 w-full min-h-[44px] py-3 rounded-xl bg-[#141820] hover:bg-[#1E293B] text-[#FAF8F3] text-sm font-bold transition cursor-pointer"
+              >
+                <RotateCcw className="h-4 w-4 text-[#D97706]" />
+                Reload Portal
+              </button>
+            </GlareHover>
           </div>
         </div>
       );
